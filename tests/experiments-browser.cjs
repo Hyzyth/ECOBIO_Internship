@@ -26,7 +26,9 @@ for group in ['train','test']:
 `,
   ]);
   const browser = await chromium.launch({
-      executablePath: "/usr/bin/chromium",
+      executablePath:
+        process.env.CHROMIUM_PATH ||
+        (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
       headless: true,
       args: ["--no-sandbox"],
     }),

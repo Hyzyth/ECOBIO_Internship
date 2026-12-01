@@ -16,7 +16,8 @@ p=Path(${JSON.stringify(out)})
 for i in range(3): Image.new('RGB',(600,400),(40+i*30,90,140)).save(p/f'frame{i}.png')`,
   ]);
   const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+      executablePath: process.env.CHROMIUM_PATH ||
+        (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
       headless: true,
       args: ["--no-sandbox"],
     }),

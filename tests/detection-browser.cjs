@@ -21,7 +21,8 @@ cv2.imwrite(${JSON.stringify(file)},image)`,
     ]);
   }
   const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+      executablePath: process.env.CHROMIUM_PATH ||
+        (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
       headless: true,
       args: ["--no-sandbox"],
     }),
