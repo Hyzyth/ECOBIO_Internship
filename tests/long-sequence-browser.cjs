@@ -15,7 +15,8 @@ const { chromium } = require("playwright"),
 Image.new('RGB',(64,48),(100,110,120)).save(${JSON.stringify(path.join(out, "frame.png"))})`,
   ]);
   const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+      executablePath: process.env.CHROMIUM_PATH ||
+        (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
       headless: true,
       args: ["--no-sandbox"],
     }),

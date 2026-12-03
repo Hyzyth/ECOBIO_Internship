@@ -18,7 +18,8 @@ for i in range(2): Image.new('RGB',(600,400),(80+i*30,90,100)).save(p/f'frame{i}
 `,
   ]);
   const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+    executablePath: process.env.CHROMIUM_PATH ||
+      (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
     headless: true,
     args: ["--no-sandbox"],
   });

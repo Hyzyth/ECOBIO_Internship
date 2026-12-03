@@ -11,7 +11,8 @@ const fs = require("node:fs"),
   if (!root) throw Error("Set SAMPLE_DIR to the extracted samples directory.");
   const output = fs.mkdtempSync(path.join(os.tmpdir(), "flyscope-samples-"));
   const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+    executablePath: process.env.CHROMIUM_PATH ||
+      (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
     headless: true,
     args: ["--no-sandbox"],
   });

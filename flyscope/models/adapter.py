@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 from flyscope.paths import ROOT
-import selectors
+import queue
 import subprocess
 import tempfile
 import threading
@@ -15,6 +15,20 @@ import time
 
 WORKERS = OrderedDict()
 WORKER_LOCK = threading.RLock()
+
+
+def read_line(stream, timeout):
+    """One line with a deadline; select() cannot watch pipes on Windows."""
+    result = queue.Queue(maxsize=1)
+
+    def reader():
+        result.put(stream.readline())
+
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        return result.get(timeout=timeout)
+    except queue.Empty:
+        return None
 
 
 class SuiteAdapter:
@@ -103,14 +117,12 @@ class SuiteAdapter:
                 }
                 self.process.stdin.write(json.dumps(request) + "\n")
                 self.process.stdin.flush()
-                with selectors.DefaultSelector() as selector:
-                    selector.register(self.process.stdout, selectors.EVENT_READ)
-                    if not selector.select(180):
-                        self.close()
-                        raise RuntimeError(
-                            "Model inference timed out; start a new analysis session."
-                        )
-                reply = self.process.stdout.readline()
+                reply = read_line(self.process.stdout, timeout=180)
+                if reply is None:
+                    self.close()
+                    raise RuntimeError(
+                        "Model inference timed out; start a new analysis session."
+                    )
                 if not reply:
                     self.stderr.seek(0)
                     message = self.stderr.read()[-2000:]

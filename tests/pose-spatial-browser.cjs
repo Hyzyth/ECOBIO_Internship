@@ -19,7 +19,8 @@ train,test=grids(p/'fixtures')
 prepare(train,p/'pose',count=8,size=64,wells=['W1','W2'])`,
   ]);
   const browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM_PATH || "/usr/bin/chromium",
+      executablePath: process.env.CHROMIUM_PATH ||
+        (process.platform === "linux" ? "/usr/bin/chromium" : undefined),
       headless: true,
       args: ["--no-sandbox"],
     }),

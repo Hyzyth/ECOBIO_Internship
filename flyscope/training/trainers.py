@@ -805,7 +805,9 @@ def train_model(kind, data, run, out, args):
     else:
         torch.save(payload, out / "model.pt")
     artifacts = {
-        str(p.relative_to(out)): digest(p) for p in out.rglob("*") if p.is_file()
+        p.relative_to(out).as_posix(): digest(p)
+        for p in out.rglob("*")
+        if p.is_file()
     }
     meta = {
         "kind": "flyscope-suite-model",
