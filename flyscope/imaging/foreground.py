@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 MASKED = "masked-rgb-square-white-0-1-v1"
-ISOLATED = "masked-fly-contrast-rgb-square-white-0-1-v1"
+ISOLATED = "masked-fly-contrast-rgb-square-white-0-1-v2"
 PREPROCESSINGS = (MASKED, ISOLATED)
 
 
@@ -38,19 +38,18 @@ def isolate(crop, mask):
         len(candidates) > 1 and stats[candidates[1], 4] >= area * 0.75
     ):
         return crop.copy(), "ambiguous_foreground"
-    # Retain nearby weak contrast and disconnected legs; never use opening,
-    # which would remove thin appendages. Growth is bounded to avoid a rim flood.
-    radius = max(3, round(min(mask.shape) * 0.07))
-    neighborhood = (
-        cv2.dilate(
-            (labels == best).astype(np.uint8),
-            cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)
-            ),
-        )
-        > 0
-    )
-    keep = neighborhood & interior & (gray < median - max(6, 1.5 * mad))
+    # A wing lying flat on the well floor has faint contrast, so grow from the
+    # strong foreground through any faint pixels connected to it. Detached dust
+    # and background shading stay removed; the area guard rejects rim floods.
+    # Never use opening, which would remove thin appendages.
+    seed = labels == best
+    faint = gray < median - max(3, 0.5 * mad)
+    region = (interior & faint) | seed
+    n2, labels2, _, _ = cv2.connectedComponentsWithStats(region.astype(np.uint8))
+    anchor = set(np.unique(labels2[seed]).tolist()) - {0}
+    keep = np.isin(labels2, list(anchor))
+    if (keep & ~seed).sum() > core.sum() * 0.5:
+        return crop.copy(), "ambiguous_foreground"
     keep = cv2.dilate(keep.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     result = np.full_like(crop, 255)
     result[keep & interior] = crop[keep & interior]

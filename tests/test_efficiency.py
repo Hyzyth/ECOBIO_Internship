@@ -35,6 +35,17 @@ class EfficiencyTests(unittest.TestCase):
         empty = np.full_like(image, 190)
         np.testing.assert_array_equal(isolate(empty, mask)[0], empty)
 
+    def test_isolation_keeps_faint_wing_attached_to_fly(self):
+        image = np.full((128, 128, 3), 190, np.uint8)
+        mask = np.full((128, 128), 255, np.uint8)
+        cv2.ellipse(image, (60, 64), (12, 5), 0, 0, 360, (25, 25, 25), -1)
+        cv2.ellipse(image, (78, 64), (10, 3), 0, 0, 360, (176, 176, 176), -1)
+        cv2.circle(image, (30, 100), 2, (178, 178, 178), -1)
+        result, status = isolate(image, mask)
+        self.assertEqual(status, "isolated")
+        self.assertTrue((result[64, 82] != 255).any())
+        self.assertTrue((result[100, 30] == 255).all())
+
     def test_isolated_crop_cache_matches_runtime_and_has_separate_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
