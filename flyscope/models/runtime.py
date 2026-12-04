@@ -2,6 +2,7 @@
 
 A: torchvision ResNet-18. B: SLEAP confidence maps + sklearn random forest.
 C: DeepEthogram TinyMotionNet, hidden two-stream ResNet features and TGM.
+D: torchvision ResNet-50. E: temporal 3D CNN over causal RGB clips.
 All model families share RGB well crops and the same coma/awake/empty targets.
 """
 
@@ -86,15 +87,63 @@ def normalize(x):
     ) / torch.tensor([0.229, 0.224, 0.225], device=x.device)[None, :, None, None]
 
 
-def make_resnet(initialization="imagenet"):
-    from torchvision.models import resnet18, ResNet18_Weights
+def make_resnet(initialization="imagenet", backbone="resnet18"):
+    from torchvision.models import (
+        resnet18,
+        resnet50,
+        ResNet18_Weights,
+        ResNet50_Weights,
+    )
     import torch
 
-    net = resnet18(
-        weights=ResNet18_Weights.DEFAULT if initialization == "imagenet" else None
-    )
+    if backbone == "resnet18":
+        net = resnet18(
+            weights=ResNet18_Weights.DEFAULT if initialization == "imagenet" else None
+        )
+    elif backbone == "resnet50":
+        net = resnet50(
+            weights=ResNet50_Weights.DEFAULT if initialization == "imagenet" else None
+        )
+    else:
+        raise ValueError("Unsupported ResNet backbone.")
     net.fc = torch.nn.Linear(net.fc.in_features, 3)
     return net
+
+
+def make_temporal_cnn(window=5):
+    """Compact 3D CNN: temporality lives inside the convolution stack."""
+    import torch
+
+    if window < 2:
+        raise ValueError("The temporal CNN needs a window of at least 2 frames.")
+
+    class TemporalCNN(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+
+            def block(channels_in, channels_out, temporal_pool):
+                return torch.nn.Sequential(
+                    torch.nn.Conv3d(channels_in, channels_out, 3, padding=1),
+                    torch.nn.BatchNorm3d(channels_out),
+                    torch.nn.ReLU(inplace=True),
+                    torch.nn.MaxPool3d((2 if temporal_pool else 1, 2, 2)),
+                )
+
+            self.features = torch.nn.Sequential(
+                block(3, 32, True),
+                block(32, 64, False),
+                block(64, 128, False),
+                block(128, 256, False),
+            )
+            self.pool = torch.nn.AdaptiveAvgPool3d(1)
+            self.head = torch.nn.Linear(256, 3)
+
+        def forward(self, clips):
+            x = clips.permute(0, 2, 1, 3, 4)
+            x = self.pool(self.features(x)).flatten(1)
+            return self.head(x)
+
+    return TemporalCNN()
 
 
 def make_deepethogram(window=5, initialization="imagenet", feature_mode="two-stream"):
@@ -432,8 +481,10 @@ class SuiteModel:
 
             self.device = torch_setup(device=device)
             self.network = (
-                make_resnet("scratch")
-                if self.kind == "resnet18"
+                make_resnet("scratch", self.kind)
+                if self.kind in ("resnet18", "resnet50")
+                else make_temporal_cnn(self.meta["window"])
+                if self.kind == "temporal-cnn"
                 else make_deepethogram(
                     self.meta["window"],
                     "scratch",
@@ -487,7 +538,7 @@ class SuiteModel:
             )
             probabilities = states * occupancy[:, 0, None]
             probabilities[:, 2] = occupancy[:, 2]
-        elif self.kind == "resnet18":
+        elif self.kind in ("resnet18", "resnet50"):
             import torch
 
             with torch.inference_mode():
@@ -500,7 +551,7 @@ class SuiteModel:
         else:
             if session is None or frame is None:
                 raise ValueError(
-                    "DeepEthogram requires an ordered sequence, not an independent image."
+                    "Temporal models require an ordered sequence, not an independent image."
                 )
             import torch
 
@@ -535,22 +586,27 @@ class SuiteModel:
                 len(wells), window, 3, self.size, self.size
             )
             with torch.inference_mode():
-                current, fusion_logits = self.network.features(x)
-                for w, v in zip(wells, current):
-                    past = state["wells"][w["id"]]["features"]
-                    past.append(v.detach())
-                    history = list(past)
-                    features.append(
-                        torch.stack(
-                            [history[0]] * (window - len(history)) + history, dim=1
-                        )
+                if self.kind == "temporal-cnn":
+                    probabilities = (
+                        self.network(normalize(x)).softmax(1).cpu().numpy()
                     )
-                logits = (
-                    fusion_logits
-                    if self.meta.get("deepethogram_variant") == "two-stream"
-                    else self.network.temporal(torch.stack(features))[:, :, -1]
-                )
-                probabilities = logits.softmax(1).cpu().numpy()
+                else:
+                    current, fusion_logits = self.network.features(x)
+                    for w, v in zip(wells, current):
+                        past = state["wells"][w["id"]]["features"]
+                        past.append(v.detach())
+                        history = list(past)
+                        features.append(
+                            torch.stack(
+                                [history[0]] * (window - len(history)) + history, dim=1
+                            )
+                        )
+                    logits = (
+                        fusion_logits
+                        if self.meta.get("deepethogram_variant") == "two-stream"
+                        else self.network.temporal(torch.stack(features))[:, :, -1]
+                    )
+                    probabilities = logits.softmax(1).cpu().numpy()
             state["last_frame"] = frame
             self.sessions[session] = state
             while len(self.sessions) > 4:

@@ -283,15 +283,15 @@ print('PASS both model trainers, identical full/poor/rich selections, learned oc
         `import json
 from pathlib import Path
 p=Path(${JSON.stringify(result)})
-models=list(p.glob('*/*/model.json'));assert len(models)==9
+models=list(p.glob('*/*/model.json'));assert len(models)==15
 selections={}
 for file in models:
  m=json.loads(file.read_text());r=m['selection']['id']
  if r in selections:assert selections[r]==m['selection']
  selections[r]=m['selection']
-summary=json.loads((p/'summary.json').read_text());assert len(summary)==9
+summary=json.loads((p/'summary.json').read_text());assert len(summary)==15
 assert all(s['scored_annotations']==9 and s['unscored_predictions']==9 for s in summary)
-print('PASS real compact browser exports train all three architectures on identical full/poor/rich selections and score only held-out annotations.')`,
+print('PASS real compact browser exports train all five architectures on identical full/poor/rich selections and score only held-out annotations.')`,
       ],
       { stdio: "inherit" },
     );

@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 
 PHASES = {
-    "appearance": "ResNet-18 · classification (weighted cross-entropy)",
+    "appearance": "ResNet · classification (weighted cross-entropy)",
+    "temporal_cnn": "Temporal 3D CNN · clip classification (weighted cross-entropy)",
     "optical_flow": "DeepEthogram · 1/3 motion (photometric + smoothness)",
     "two_stream": "DeepEthogram · 2/3 appearance + motion (weighted cross-entropy)",
     "temporal_tgm": "DeepEthogram · 3/3 temporal classification (weighted cross-entropy)",

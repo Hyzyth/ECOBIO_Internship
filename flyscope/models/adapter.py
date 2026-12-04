@@ -147,7 +147,13 @@ def registered_suite_adapters():
         meta = json.loads(path.read_text())
         if meta.get("kind") != "flyscope-suite-model":
             continue
-        if meta.get("architecture") not in ["resnet18", "sleap-rf", "deepethogram"]:
+        if meta.get("architecture") not in [
+            "resnet18",
+            "resnet50",
+            "sleap-rf",
+            "deepethogram",
+            "temporal-cnn",
+        ]:
             raise ValueError("Unsupported suite model architecture.")
         adapters["suite-" + meta["version"][:16]] = SuiteAdapter(path, meta)
     return adapters

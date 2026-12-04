@@ -45,6 +45,8 @@ def available_models():
         ("resnet18", "Model A · ResNet-18", False),
         ("sleap-rf", "Model B · SLEAP + random forest", False),
         ("deepethogram", "Model C · DeepEthogram", True),
+        ("resnet50", "Model D · ResNet-50", False),
+        ("temporal-cnn", "Model E · Temporal 3D CNN", True),
     ]:
         if identity not in present:
             models.append(
