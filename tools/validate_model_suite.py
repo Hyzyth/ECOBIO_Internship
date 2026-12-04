@@ -89,7 +89,7 @@ main(
     ]
 )
 manifests = list((out / "results").glob("*/*/model.json"))
-assert len(manifests) == 9
+assert len(manifests) == 15
 selections = {}
 for path in manifests:
     m = json.loads(path.read_text())
@@ -112,11 +112,13 @@ assert len(selections["poor-poses"]["annotation_ids"]) == 6
 with (out / "results/training.csv").open() as stream:
     training_rows = list(csv.DictReader(stream))
 epoch_rows = [row for row in training_rows if row["event"] == "epoch"]
-assert len(epoch_rows) == 12  # 3 appearance + 3 * (flow, two-stream, TGM)
+assert (
+    len(epoch_rows) == 18
+)  # 3 ResNet-18 + 3 ResNet-50 + 3 temporal CNN + 3 * (flow, two-stream, TGM)
 assert all(
     row["validation_loss"] and float(row["validation_loss"]) >= 0 for row in epoch_rows
 )
-assert len([row for row in training_rows if row["event"] == "batch"]) == 60
+assert len([row for row in training_rows if row["event"] == "batch"]) == 90
 assert (out / "results/loss.png").stat().st_size > 1000
 for path in manifests:
     model = json.loads(path.read_text())
@@ -133,9 +135,9 @@ events = [
     json.loads(row) for row in (out / "results/progress.jsonl").read_text().splitlines()
 ]
 assert events[-1]["event"] == "complete"
-assert len([row for row in events if row["event"] == "model_saved"]) == 9
+assert len([row for row in events if row["event"] == "model_saved"]) == 15
 summary = json.loads((out / "results/summary.json").read_text())
-assert len(summary) == 9
+assert len(summary) == 15
 assert all(
     s["scored_annotations"] == 18 and s["unscored_predictions"] == 18 for s in summary
 )
@@ -214,6 +216,6 @@ finally:
     hook.remove()
     worker.close()
 print(
-    "PASS actual ResNet, SLEAP/RF and DeepEthogram flow/two-stream/TGM training; live losses/plots, batch overrides, identical cached/uncached weights, full/poor/rich selections, partial labels, independent evaluation and all nine checkpoint reloads:",
+    "PASS actual ResNet-18/50, SLEAP/RF, temporal CNN and DeepEthogram flow/two-stream/TGM training; live losses/plots, batch overrides, identical cached/uncached weights, full/poor/rich selections, partial labels, independent evaluation and all fifteen checkpoint reloads:",
     out,
 )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Matched CCRT training and held-out evaluation for all three model families.
+"""Matched CCRT training and held-out evaluation for all five model families.
 
 Use the app environment installed from requirements.txt. Native
 SLEAP pose pretraining runs with the same Python interpreter with tools/sleap_pose.py. No test grid
@@ -57,8 +57,8 @@ def main(argv=None):
     compare.add_argument(
         "--architectures",
         nargs="+",
-        choices=["resnet18", "sleap-rf", "deepethogram"],
-        default=["resnet18", "sleap-rf", "deepethogram"],
+        choices=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
+        default=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
     )
     compare.add_argument("--runs", nargs="+")
     compare.add_argument("--pose-model")
@@ -70,7 +70,7 @@ def main(argv=None):
     compare.add_argument("--sequence-epochs", type=int, default=5)
     compare.add_argument("--batch-size", type=int, default=4)
     compare.add_argument(
-        "--resnet-batch-size", type=int, help="Override --batch-size for ResNet-18"
+        "--resnet-batch-size", type=int, help="Override --batch-size for ResNet models"
     )
     compare.add_argument(
         "--pose-batch-size",
@@ -78,7 +78,9 @@ def main(argv=None):
         help="Override --batch-size for SLEAP feature extraction",
     )
     compare.add_argument(
-        "--temporal-batch-size", type=int, help="Override --batch-size for DeepEthogram"
+        "--temporal-batch-size",
+        type=int,
+        help="Override --batch-size for temporal models (DeepEthogram, temporal CNN)",
     )
     compare.add_argument(
         "--cache-dir",
@@ -305,12 +307,14 @@ def main(argv=None):
             )
         data = TrainingData(args.train, announce)
         data.preprocessing = ISOLATED if args.foreground == "fly" else MASKED
-        if "deepethogram" in args.architectures and any(
+        if any(
+            kind in args.architectures for kind in ("deepethogram", "temporal-cnn")
+        ) and any(
             d.manifest.get("mode") != "sequence" or len(d.manifest["images"]) < 2
             for d in data.datasets
         ):
             raise ValueError(
-                "DeepEthogram requires ordered multi-frame training sequences; select resnet18/sleap-rf for independent images."
+                "Temporal models require ordered multi-frame training sequences; select resnet18/resnet50/sleap-rf for independent images."
             )
         for train in data.datasets:
             check_holdouts(train, tests)
@@ -392,7 +396,10 @@ def main(argv=None):
                     args.image_size,
                     (
                         2 * (args.window - 1)
-                        if "deepethogram" in args.architectures
+                        if any(
+                            kind in args.architectures
+                            for kind in ("deepethogram", "temporal-cnn")
+                        )
                         else 0
                     ),
                     args.cache_dir or out.parent / ".flyscope-training-cache",

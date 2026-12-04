@@ -14,8 +14,8 @@ from flyscope.models.runtime import SuiteModel, crop_rgb, tensor, normalize, CLA
 def resnet_maps(model, rgb):
     import torch
 
-    if model.kind != "resnet18":
-        raise ValueError("Layer maps and Grad-CAM require a ResNet-18 checkpoint.")
+    if model.kind not in ("resnet18", "resnet50"):
+        raise ValueError("Layer maps and Grad-CAM require a ResNet checkpoint.")
     activations, hooks = {}, []
 
     def capture(name):
@@ -160,10 +160,10 @@ def inspect(dataset, output, model_path=None, samples=12, device="auto"):
                 )
                 prefix = f"sample-{len(rows) + 1:03d}"
                 panels = {"input": rgb}
-                if model.kind == "resnet18":
+                if model.kind in ("resnet18", "resnet50"):
                     row["probabilities"], maps = resnet_maps(model, rgb)
                     panels.update(maps)
-                elif model.kind == "deepethogram":
+                elif model.kind in ("deepethogram", "temporal-cnn"):
                     start = data.manifest.get("analysis_start_index", min(images))
                     clip = []
                     for f in range(frame - model.meta["window"] + 1, frame + 1):
@@ -181,8 +181,14 @@ def inspect(dataset, output, model_path=None, samples=12, device="auto"):
                                 model.meta["preprocessing"],
                             )[0]
                         )
-                    maps, row["optical_flow"] = flow_maps(model, clip)
-                    panels.update(maps)
+                    if model.kind == "deepethogram":
+                        maps, row["optical_flow"] = flow_maps(model, clip)
+                        panels.update(maps)
+                    else:
+                        row["temporal_window"] = model.meta["window"]
+                        panels.update(
+                            {f"context-{i + 1}": im for i, im in enumerate(clip)}
+                        )
                 for name, panel in panels.items():
                     filename = f"{prefix}-{name}.png"
                     cv2.imwrite(
@@ -216,6 +222,8 @@ def inspect(dataset, output, model_path=None, samples=12, device="auto"):
             "contracts": {
                 "original_cnn": "200x200 grayscale, fixed by supplied weights",
                 "resnet18": "RGB; checkpoint size is binding; ImageNet reference is 224, not an accuracy guarantee",
+                "resnet50": "RGB; checkpoint size is binding; deeper ImageNet reference is 224, not an accuracy guarantee",
+                "temporal-cnn": "RGB causal clips classified by one 3D CNN; checkpoint size (multiple of 8, at least 32) and window are binding",
                 "sleap-rf": "RGB well at checkpoint size, foreground-centered, then resized to pose.json configuration.size",
                 "deepethogram": "RGB causal clips; checkpoint size (multiple of 8, at least 32) and window are binding; compare 128/192 and measure throughput",
             },
