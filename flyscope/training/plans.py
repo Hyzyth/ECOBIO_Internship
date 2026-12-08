@@ -72,10 +72,25 @@ def plan_for(
     for name, value in [("poor-poses", poor), ("rich-poses", rich)]:
         if not value:
             continue
-        matching = [w for w in occupied if w == value or data.well_names[w] == value]
-        if len(matching) != 1:
+        annotated = [w for w in wells if w == value or data.well_names[w] == value]
+        matching = [w for w in annotated if w in occupied]
+        if len(matching) > 1:
             raise ValueError(
-                "Poor/rich well ID is absent or ambiguous across grids; use its qualified ID from the plan."
+                f"The {name} well ID {value!r} matches several training grids; use its "
+                f"qualified ID 'manifest-hash-prefix::well-uid' from a saved plan. "
+                f"Candidates: {sorted(matching)}."
+            )
+        if not matching:
+            if annotated:
+                raise ValueError(
+                    f"The {name} well {value!r} resolves to {annotated[0]} but is not a "
+                    "single-occupancy individual with eligible annotations; poor/rich "
+                    "runs need one occupied, fully eligible well."
+                )
+            raise ValueError(
+                f"The {name} well {value!r} has no eligible annotated frames in the "
+                "training grids. Annotate and review it first, or use its qualified "
+                "ID 'manifest-hash-prefix::well-uid' from a saved plan."
             )
         run(name, matching, seed)
     return {

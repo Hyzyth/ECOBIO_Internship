@@ -144,12 +144,61 @@ def load_examples(labels, size):
     return centered_examples(labels, size)
 
 
-def train(args):
+def parent_identity(parent):
+    parent_hashes = {v["path"]: v["sha256"] for v in parent.get("source_videos", [])}
+
+    def identity(record):
+        if record.get("group_id"):
+            return record["group_id"], "whole_individual"
+        content = record.get("video_sha256") or parent_hashes.get(record["video"])
+        if content is None:
+            matches = {
+                v["sha256"]
+                for v in parent.get("source_videos", [])
+                if v["path"].replace("\\", "/").split("/")[-1]
+                == record["video"].replace("\\", "/").split("/")[-1]
+            }
+            content = next(iter(matches)) if len(matches) == 1 else record["video"]
+        return content, record["frame"]
+
+    return identity
+
+
+def check_parent_unseen(parent, validation_examples, identity):
+    seen = {identity(e) for e in parent.get("examples", [])}
+    if any(identity(e[3]) in seen for e in validation_examples):
+        raise ValueError(
+            "The parent pose model already trained on proposed validation frames. Use untouched anatomical labels or retain its original grouped split; otherwise this is not independent validation."
+        )
+
+
+def augmentation_description(args):
+    if args.no_augmentation:
+        return "none"
+    parts = ["in-plane quarter rotations"]
+    if args.augment_translate > 0:
+        parts.append(f"+/- {args.augment_translate:.0%} translations")
+    return " + ".join(parts)
+
+
+def fit_pose_model(
+    args,
+    out,
+    fit_examples,
+    validation_examples,
+    validation_split,
+    parent,
+    nodes,
+    data,
+    device,
+    progress,
+    run="anatomical-labels",
+):
+    """Train one pose model; validation examples only select the checkpoint."""
     import torch
     from importlib.metadata import version
-    from flyscope.models.runtime import torch_setup, tensor
+    from flyscope.models.runtime import tensor
     from flyscope.training.pose_quality import (
-        split_examples,
         heatmap_targets,
         heatmap_loss,
         augment_example,
@@ -157,58 +206,9 @@ def train(args):
         write_overlays,
     )
     from flyscope.training.validation import BestCheckpoint
-    from flyscope.training.support import Progress
 
-    device = torch_setup(args.seed, args.device)
-
-    out = Path(args.output).resolve()
-    if out.exists():
-        raise ValueError("Pose output must be a new directory.")
-    parent = None
-    if args.parent:
-        parent = read_meta(args.parent)
-        args.size = parent["configuration"]["size"]
-        args.filters = parent["configuration"]["filters"]
-    nodes, examples, data = load_examples(args.labels, args.size)
-    if args.max_examples:
-        order = np.random.default_rng(args.seed).permutation(len(examples))[
-            : args.max_examples
-        ]
-        examples = [examples[i] for i in order]
-    validation_examples = []
-    validation_split = None
-    if not args.allow_no_validation:
-        examples, validation_examples, validation_split = split_examples(
-            examples, args.validation_fraction, args.seed, args.validation_gap_frames
-        )
-        if parent:
-            parent_hashes = {
-                v["path"]: v["sha256"] for v in parent.get("source_videos", [])
-            }
-
-            def identity(record):
-                if record.get("group_id"):
-                    return record["group_id"], "whole_individual"
-                content = record.get("video_sha256") or parent_hashes.get(
-                    record["video"]
-                )
-                if content is None:
-                    matches = {
-                        v["sha256"]
-                        for v in parent.get("source_videos", [])
-                        if v["path"].replace("\\", "/").split("/")[-1]
-                        == record["video"].replace("\\", "/").split("/")[-1]
-                    }
-                    content = (
-                        next(iter(matches)) if len(matches) == 1 else record["video"]
-                    )
-                return content, record["frame"]
-
-            seen = {identity(e) for e in parent.get("examples", [])}
-            if any(identity(e[3]) in seen for e in validation_examples):
-                raise ValueError(
-                    "The parent pose model already trained on proposed validation frames. Use untouched anatomical labels or retain its original grouped split; otherwise this is not independent validation."
-                )
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
     config = {"size": args.size, "filters": args.filters, "nodes": nodes}
     if getattr(data, "edges", None):
         config["edges"] = data.edges
@@ -238,6 +238,274 @@ def train(args):
     optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
     losses, validation_history = [], []
     best = BestCheckpoint(args.patience, min_delta=1e-8)
+    metrics = None
+    for epoch in range(args.epochs):
+        model.train()
+        epoch_loss = []
+        order = np.random.default_rng(args.seed + epoch).permutation(len(fit_examples))
+        for offset in range(0, len(order), args.batch_size):
+            batch = [fit_examples[i] for i in order[offset : offset + args.batch_size]]
+            if not args.no_augmentation:
+                batch = [
+                    augment_example(
+                        e,
+                        np.random.default_rng(
+                            args.seed + epoch * len(fit_examples) + int(i)
+                        ),
+                        max_translate=args.augment_translate,
+                    )
+                    for e, i in zip(batch, order[offset : offset + args.batch_size])
+                ]
+            x = tensor([e[0] for e in batch], device)
+            target, mask = heatmap_targets(batch, args.size, args.sigma, device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = heatmap_loss(model(x), target, mask)
+            value = float(loss.detach().cpu())
+            if not np.isfinite(value):
+                raise RuntimeError("Nonfinite pose loss; no artifact saved.")
+            loss.backward()
+            optimizer.step()
+            epoch_loss.append(value)
+            progress.batch(
+                architecture="sleap-pose",
+                run=run,
+                phase="pose",
+                epoch=epoch + 1,
+                epochs=args.epochs,
+                batch=offset // args.batch_size + 1,
+                batches=(len(order) + args.batch_size - 1) // args.batch_size,
+                loss=value,
+                samples=min(offset + args.batch_size, len(order)),
+                total_samples=len(order),
+            )
+        losses.append(float(np.mean(epoch_loss)))
+        values = {}
+        stop = False
+        if validation_examples:
+            metrics, _ = evaluate(
+                model,
+                validation_examples,
+                config,
+                device,
+                args.batch_size,
+                sigma=args.sigma,
+            )
+            validation_history.append(metrics)
+            values = {
+                "validation_loss": metrics["balanced_heatmap_loss"],
+                "validation_pck_005": metrics["pck_005"],
+                "validation_mean_error_px": metrics["mean_error_px"],
+                "validation_peak_coverage": metrics["visible_prediction_coverage"],
+            }
+            selection_score = (1 - metrics["pck_005"]) * metrics[
+                "visible_targets"
+            ] + min(0.499999, metrics["mean_error_px"] / args.size / 4)
+            stop = best.update(selection_score, epoch + 1, model)
+        progress.epoch(
+            architecture="sleap-pose",
+            run=run,
+            phase="pose",
+            epoch=epoch + 1,
+            epochs=args.epochs,
+            loss=losses[-1],
+            **values,
+        )
+        progress.plot()
+        if stop:
+            progress.emit(
+                "early_stopping",
+                force=True,
+                run=run,
+                selected_epoch=best.epoch,
+                monitor="highest held-out PCK@0.05; mean pixel error breaks ties",
+            )
+            break
+    best.restore(model)
+    if validation_examples:
+        metrics, predictions = evaluate(
+            model,
+            validation_examples,
+            config,
+            device,
+            args.batch_size,
+            sigma=args.sigma,
+        )
+        write_overlays(
+            validation_examples, predictions, nodes, out / "pose-validation"
+        )
+        (out / "pose-validation/metrics.json").write_text(
+            json.dumps(metrics, indent=2)
+        )
+        (out / "pose-validation/split.json").write_text(
+            json.dumps(validation_split, indent=2)
+        )
+        progress.emit("pose_validation", force=True, run=run, **metrics)
+    weights = out / "pose.pt"
+    torch.save(model.state_dict(), weights)
+    meta = {
+        "kind": "flyscope-sleap-pose",
+        "framework": "pytorch",
+        "sleap_nn_version": version("sleap-nn"),
+        "device": str(device),
+        "architecture": "SLEAP UNet / single-instance anatomical confidence maps",
+        "configuration": config,
+        "weights_sha256": sha(weights),
+        "source_labels_sha256": sha(args.labels),
+        "source_labels": str(Path(args.labels).resolve()),
+        "source_videos": [
+            {"path": str(v.filename), "sha256": sha(v.filename)}
+            for v in data.videos
+        ],
+        "run": run,
+        "examples": [e[3] for e in fit_examples],
+        "seed": args.seed,
+        "epochs": args.epochs,
+        "learning_rate": args.learning_rate,
+        "sigma": args.sigma,
+        "loss": losses,
+        "loss_method": "foreground-background-balanced-mse-v2",
+        "validation": (
+            {
+                "split": validation_split,
+                "epochs": validation_history,
+                "selected_epoch": best.epoch,
+                "monitor": "highest held-out PCK@0.05; mean pixel error breaks ties",
+            }
+            if validation_examples
+            else None
+        ),
+        "augmentation": augmentation_description(args),
+        "preprocessing": "centered-square-rgb-0-1-v1",
+        "behavior_labels_used": False,
+        "label_format": (
+            "flyscope-pose-labels"
+            if Path(args.labels).suffix.lower() == ".json"
+            else "native-slp"
+        ),
+    }
+    meta["parent_weights_sha256"] = parent["weights_sha256"] if parent else None
+    meta["source_crop_preprocessing"] = getattr(
+        data, "source_crop_preprocessing", None
+    )
+    meta["added_nodes"] = [
+        n for n in nodes if parent and n not in parent["configuration"]["nodes"]
+    ]
+    (out / "pose.json").write_text(json.dumps(meta, indent=2))
+    return meta, metrics, best.epoch
+
+
+def run_pose_cross_validation(args, out, pool, parent, nodes, data, device):
+    """Train K whole-individual folds; each fold is held out exactly once."""
+    import statistics
+
+    from flyscope.training.pose_quality import fold_split
+    from flyscope.training.support import Progress
+
+    identity = parent_identity(parent) if parent else None
+    per_fold = []
+    for fold in range(args.validation_folds):
+        fit_examples, val_examples, split = fold_split(
+            pool, args.validation_folds, fold, args.seed
+        )
+        if parent:
+            check_parent_unseen(parent, val_examples, identity)
+        fold_dir = out / "folds" / f"fold-{fold}"
+        fold_dir.mkdir(parents=True, exist_ok=True)
+        fold_progress = Progress(fold_dir)
+        try:
+            fold_progress.emit(
+                "pose_split",
+                force=True,
+                fold=fold,
+                training_examples=len(fit_examples),
+                validation_examples=len(val_examples),
+                split_unit=split["unit"],
+            )
+            _, metrics, selected_epoch = fit_pose_model(
+                args,
+                fold_dir,
+                fit_examples,
+                val_examples,
+                split,
+                parent,
+                nodes,
+                data,
+                device,
+                fold_progress,
+                run=f"fold-{fold}",
+            )
+            fold_progress.emit(
+                "training_complete", force=True, fold=fold, selected_epoch=selected_epoch
+            )
+        finally:
+            fold_progress.close()
+        per_fold.append(
+            {
+                "fold": fold,
+                "selected_epoch": selected_epoch,
+                "model": str(fold_dir),
+                "metrics": metrics,
+            }
+        )
+    pck = [f["metrics"]["pck_005"] for f in per_fold if f["metrics"]]
+    errors = [f["metrics"]["mean_error_px"] for f in per_fold if f["metrics"]]
+    node_pck = {}
+    for node in nodes:
+        values = [
+            f["metrics"]["nodes"][node]["pck_005"]
+            for f in per_fold
+            if f["metrics"]
+            and f["metrics"]["nodes"].get(node)
+            and f["metrics"]["nodes"][node]["pck_005"] is not None
+        ]
+        node_pck[node] = statistics.fmean(values) if values else None
+    summary = {
+        "kind": "flyscope-pose-cross-validation",
+        "schema_version": 1,
+        "folds": args.validation_folds,
+        "unit": "whole individual",
+        "seed": args.seed,
+        "per_fold": per_fold,
+        "mean_pck_005": statistics.fmean(pck) if pck else None,
+        "std_pck_005": statistics.pstdev(pck) if len(pck) > 1 else 0.0,
+        "mean_error_px": statistics.fmean(errors) if errors else None,
+        "per_node_mean_pck_005": node_pck,
+        "note": "Each fold is trained without its held-out individuals; the root pose.pt keeps the standard single split. PCK is averaged over held-out individuals, not over correlated frames.",
+    }
+    (out / "cross-validation.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def train(args):
+    from flyscope.models.runtime import torch_setup
+    from flyscope.training.pose_quality import split_examples
+    from flyscope.training.support import Progress
+
+    device = torch_setup(args.seed, args.device)
+
+    out = Path(args.output).resolve()
+    if out.exists():
+        raise ValueError("Pose output must be a new directory.")
+    parent = None
+    if args.parent:
+        parent = read_meta(args.parent)
+        args.size = parent["configuration"]["size"]
+        args.filters = parent["configuration"]["filters"]
+    nodes, pool, data = load_examples(args.labels, args.size)
+    if args.max_examples:
+        order = np.random.default_rng(args.seed).permutation(len(pool))[
+            : args.max_examples
+        ]
+        pool = [pool[i] for i in order]
+    examples = pool
+    validation_examples = []
+    validation_split = None
+    if not args.allow_no_validation:
+        examples, validation_examples, validation_split = split_examples(
+            pool, args.validation_fraction, args.seed, args.validation_gap_frames
+        )
+        if parent:
+            check_parent_unseen(parent, validation_examples, parent_identity(parent))
     out.mkdir(parents=True)
     progress = Progress(out)
     try:
@@ -248,160 +516,38 @@ def train(args):
             validation_examples=len(validation_examples),
             split_unit=(validation_split or {}).get("unit"),
         )
-        for epoch in range(args.epochs):
-            model.train()
-            epoch_loss = []
-            order = np.random.default_rng(args.seed + epoch).permutation(len(examples))
-            for offset in range(0, len(order), args.batch_size):
-                batch = [examples[i] for i in order[offset : offset + args.batch_size]]
-                if not args.no_augmentation:
-                    batch = [
-                        augment_example(
-                            e,
-                            np.random.default_rng(
-                                args.seed + epoch * len(examples) + int(i)
-                            ),
-                        )
-                        for e, i in zip(batch, order[offset : offset + args.batch_size])
-                    ]
-                x = tensor([e[0] for e in batch], device)
-                target, mask = heatmap_targets(batch, args.size, args.sigma, device)
-                optimizer.zero_grad(set_to_none=True)
-                loss = heatmap_loss(model(x), target, mask)
-                value = float(loss.detach().cpu())
-                if not np.isfinite(value):
-                    raise RuntimeError("Nonfinite pose loss; no artifact saved.")
-                loss.backward()
-                optimizer.step()
-                epoch_loss.append(value)
-                progress.batch(
-                    architecture="sleap-pose",
-                    run="anatomical-labels",
-                    phase="pose",
-                    epoch=epoch + 1,
-                    epochs=args.epochs,
-                    batch=offset // args.batch_size + 1,
-                    batches=(len(order) + args.batch_size - 1) // args.batch_size,
-                    loss=value,
-                    samples=min(offset + args.batch_size, len(order)),
-                    total_samples=len(order),
-                )
-            losses.append(float(np.mean(epoch_loss)))
-            values = {}
-            stop = False
-            if validation_examples:
-                metrics, _ = evaluate(
-                    model,
-                    validation_examples,
-                    config,
-                    device,
-                    args.batch_size,
-                    sigma=args.sigma,
-                )
-                validation_history.append(metrics)
-                values = {
-                    "validation_loss": metrics["balanced_heatmap_loss"],
-                    "validation_pck_005": metrics["pck_005"],
-                    "validation_mean_error_px": metrics["mean_error_px"],
-                    "validation_peak_coverage": metrics["visible_prediction_coverage"],
-                }
-                selection_score = (1 - metrics["pck_005"]) * metrics[
-                    "visible_targets"
-                ] + min(0.499999, metrics["mean_error_px"] / args.size / 4)
-                stop = best.update(selection_score, epoch + 1, model)
-            progress.epoch(
-                architecture="sleap-pose",
-                run="anatomical-labels",
-                phase="pose",
-                epoch=epoch + 1,
-                epochs=args.epochs,
-                loss=losses[-1],
-                **values,
-            )
-            progress.plot()
-            if stop:
-                progress.emit(
-                    "early_stopping",
-                    force=True,
-                    selected_epoch=best.epoch,
-                    monitor="highest held-out PCK@0.05; mean pixel error breaks ties",
-                )
-                break
-        best.restore(model)
-        if validation_examples:
-            metrics, predictions = evaluate(
-                model,
-                validation_examples,
-                config,
-                device,
-                args.batch_size,
-                sigma=args.sigma,
-            )
-            write_overlays(
-                validation_examples, predictions, nodes, out / "pose-validation"
-            )
-            (out / "pose-validation/metrics.json").write_text(
-                json.dumps(metrics, indent=2)
-            )
-            (out / "pose-validation/split.json").write_text(
-                json.dumps(validation_split, indent=2)
-            )
-            progress.emit("pose_validation", force=True, **metrics)
-        progress.emit("training_complete", force=True, selected_epoch=best.epoch)
-        weights = out / "pose.pt"
-        torch.save(model.state_dict(), weights)
-        meta = {
-            "kind": "flyscope-sleap-pose",
-            "framework": "pytorch",
-            "sleap_nn_version": version("sleap-nn"),
-            "device": str(device),
-            "architecture": "SLEAP UNet / single-instance anatomical confidence maps",
-            "configuration": config,
-            "weights_sha256": sha(weights),
-            "source_labels_sha256": sha(args.labels),
-            "source_labels": str(Path(args.labels).resolve()),
-            "source_videos": [
-                {"path": str(v.filename), "sha256": sha(v.filename)}
-                for v in data.videos
-            ],
-            "examples": [e[3] for e in examples],
-            "seed": args.seed,
-            "epochs": args.epochs,
-            "learning_rate": args.learning_rate,
-            "sigma": args.sigma,
-            "loss": losses,
-            "loss_method": "foreground-background-balanced-mse-v2",
-            "validation": (
-                {
-                    "split": validation_split,
-                    "epochs": validation_history,
-                    "selected_epoch": best.epoch,
-                    "monitor": "highest held-out PCK@0.05; mean pixel error breaks ties",
-                }
-                if validation_examples
-                else None
-            ),
-            "augmentation": (
-                "in-plane quarter rotations" if not args.no_augmentation else "none"
-            ),
-            "preprocessing": "centered-square-rgb-0-1-v1",
-            "behavior_labels_used": False,
-            "label_format": (
-                "flyscope-pose-labels"
-                if Path(args.labels).suffix.lower() == ".json"
-                else "native-slp"
-            ),
-        }
-        meta["parent_weights_sha256"] = parent["weights_sha256"] if parent else None
-        meta["source_crop_preprocessing"] = getattr(
-            data, "source_crop_preprocessing", None
+        meta, _, selected_epoch = fit_pose_model(
+            args,
+            out,
+            examples,
+            validation_examples,
+            validation_split,
+            parent,
+            nodes,
+            data,
+            device,
+            progress,
         )
-        meta["added_nodes"] = [
-            n for n in nodes if parent and n not in parent["configuration"]["nodes"]
-        ]
-        (out / "pose.json").write_text(json.dumps(meta, indent=2))
+        progress.emit("training_complete", force=True, selected_epoch=selected_epoch)
+        cross_validation = None
+        if args.validation_folds > 1:
+            cross_validation = run_pose_cross_validation(
+                args, out, pool, parent, nodes, data, device
+            )
+            progress.emit(
+                "cross_validation_complete",
+                force=True,
+                folds=args.validation_folds,
+                mean_pck_005=cross_validation["mean_pck_005"],
+            )
         progress.emit(
-            "complete", force=True, output=str(out), selected_epoch=best.epoch
+            "complete",
+            force=True,
+            output=str(out),
+            selected_epoch=selected_epoch,
+            cross_validation_folds=(
+                args.validation_folds if args.validation_folds > 1 else None
+            ),
         )
         return meta
     except BaseException as error:
@@ -510,12 +656,24 @@ def main():
     t.add_argument("--validation-fraction", type=float, default=0.2)
     t.add_argument("--validation-gap-frames", type=int, default=10)
     t.add_argument(
+        "--validation-folds",
+        type=int,
+        default=1,
+        help="Additionally train K whole-individual folds under folds/ (each individual held out once) and write cross-validation.json; the root model keeps the standard split",
+    )
+    t.add_argument(
         "--allow-no-validation",
         action="store_true",
         help="Explicit software-smoke opt-out; not a pose quality estimate",
     )
     t.add_argument("--patience", type=int, default=5)
     t.add_argument("--no-augmentation", action="store_true")
+    t.add_argument(
+        "--augment-translate",
+        type=float,
+        default=0.05,
+        help="Maximum random translation augmentation as a fraction of the image side (default 0.05); 0 keeps rotations only",
+    )
     t.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     t.add_argument(
         "--parent",
@@ -542,6 +700,8 @@ def main():
             or args.patience < 0
             or not 0 < args.validation_fraction < 1
             or args.validation_gap_frames < 0
+            or args.validation_folds < 1
+            or not 0 <= args.augment_translate <= 0.5
         ):
             p.error(
                 "Use positive training parameters and an image size divisible by 8."

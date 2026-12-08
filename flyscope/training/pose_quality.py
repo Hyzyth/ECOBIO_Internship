@@ -112,14 +112,66 @@ def heatmap_targets(examples, size, sigma, device):
     )
 
 
-def augment_example(example, rng):
+def fold_split(examples, folds, fold, seed=2026):
+    """Whole-individual K-fold split: fold `fold` is held out, never fitted."""
+    if folds < 2 or not 0 <= fold < folds:
+        raise ValueError("Use at least two folds and a valid zero-based fold index.")
+
+    def group_id(example):
+        return example[3].get("group_id") or example[3].get(
+            "video_sha256", example[3]["video"]
+        )
+
+    groups = sorted({group_id(e) for e in examples})
+    if len(groups) < folds:
+        raise ValueError(
+            f"Not enough independent individuals for {folds} folds "
+            f"({len(groups)} available). Annotate more individuals."
+        )
+    order = list(groups)
+    random.Random(seed).shuffle(order)
+    chosen = {g for i, g in enumerate(order) if i % folds == fold}
+    validation = [e for e in examples if group_id(e) in chosen]
+    fit = [e for e in examples if group_id(e) not in chosen]
+    if not fit or not validation:
+        raise ValueError("A fold split must leave both fit and held-out examples.")
+    return (
+        fit,
+        validation,
+        {
+            "unit": "whole individual",
+            "folds": folds,
+            "fold_index": fold,
+            "seed": seed,
+            "held_out_groups": sorted(chosen),
+            "training_examples": [e[3] for e in fit],
+            "validation_examples": [e[3] for e in validation],
+        },
+    )
+
+
+def augment_example(example, rng, max_translate=0.0):
     image, points, visible, identity = example
     turns = int(rng.integers(0, 4))
     points = points.copy()
     for _ in range(turns):
         points = np.c_[points[:, 1], image.shape[1] - 1 - points[:, 0]]
     # Rotation preserves anatomical node names; no guessed left/right swaps.
-    return np.rot90(image, turns).copy(), points, visible, identity
+    image = np.rot90(image, turns).copy()
+    if max_translate > 0:
+        # Small translations move the animal inside the well crop without
+        # changing anatomy or left/right identity.
+        import cv2
+
+        height, width = image.shape[:2]
+        dx = float(rng.uniform(-max_translate, max_translate)) * width
+        dy = float(rng.uniform(-max_translate, max_translate)) * height
+        matrix = np.float32([[1, 0, dx], [0, 1, dy]])
+        image = cv2.warpAffine(
+            image, matrix, (width, height), borderMode=cv2.BORDER_REPLICATE
+        )
+        points = points + np.float32([dx, dy])
+    return image, points, visible, identity
 
 
 def evaluate(

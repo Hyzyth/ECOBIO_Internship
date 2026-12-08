@@ -159,6 +159,125 @@ class ValidationProtocolTests(unittest.TestCase):
             self.assertEqual(len(set(held_out)), 3)
             self.assertEqual(len(held_out), 3)
 
+    def test_poor_rich_well_ids_explain_missing_ambiguous_and_non_single_wells(self):
+        def fake_data(datasets=1):
+            data = SimpleNamespace(
+                datasets=[SimpleNamespace(sha=chr(97 + i) * 64) for i in range(datasets)],
+                annotations={},
+                occupied={},
+                well_names={},
+                identity=lambda d, value: d.sha[:16] + "::" + value,
+            )
+            for n in range(4):
+                for dataset in data.datasets:
+                    well = f"well-{n}"
+                    uid = data.identity(dataset, well)
+                    data.occupied[uid] = n > 0
+                    data.well_names[uid] = f"W{n+1}"
+                    for frame, label in enumerate(["coma", "awake"]):
+                        data.annotations[f"{uid}-{frame}"] = (
+                            dataset,
+                            {"well_uid": well, "label": label},
+                        )
+            return data
+
+        data = fake_data()
+        with self.assertRaisesRegex(ValueError, "no eligible annotated frames"):
+            plan_for(data, 5, poor="W99")
+        with self.assertRaisesRegex(ValueError, "not a single-occupancy"):
+            plan_for(data, 5, poor="W1")
+        plan = plan_for(data, 5, poor="W2", rich="W3")
+        self.assertEqual([r["id"] for r in plan["runs"][-2:]], ["poor-poses", "rich-poses"])
+        two = fake_data(datasets=2)
+        with self.assertRaisesRegex(ValueError, "ambiguous across training grids"):
+            plan_for(two, 5, poor="W2")
+        qualified = plan_for(
+            two,
+            5,
+            poor=two.identity(two.datasets[0], "well-1"),
+            rich=two.identity(two.datasets[1], "well-2"),
+        )
+        self.assertEqual(
+            qualified["runs"][-2]["well_uids"], [two.identity(two.datasets[0], "well-1")]
+        )
+        self.assertEqual(
+            qualified["runs"][-1]["well_uids"], [two.identity(two.datasets[1], "well-2")]
+        )
+
+    def test_cross_validation_folds_train_every_fold_and_aggregate_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            train, test = annotated_grid(root / "fixture")
+            out = root / "cv"
+            main(
+                [
+                    "compare",
+                    "--train",
+                    str(train),
+                    "--test",
+                    str(test),
+                    "--architectures",
+                    "resnet18",
+                    "--runs",
+                    "poor-poses",
+                    "--poor-well",
+                    "W1",
+                    "--rich-well",
+                    "W2",
+                    "--cross-validation-folds",
+                    "2",
+                    "--epochs",
+                    "1",
+                    "--batch-size",
+                    "4",
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(out),
+                ]
+            )
+            summary = json.loads((out / "cross-validation.json").read_text())
+            entry = summary["results"]["resnet18 / poor-poses"]
+            self.assertEqual(entry["fold_count"], 2)
+            self.assertEqual([f["fold"] for f in entry["folds"]], [0, 1])
+            self.assertIsNotNone(entry["mean_balanced_nll"])
+            for fold in (0, 1):
+                self.assertTrue(
+                    (out / "resnet18" / "poor-poses" / f"fold-{fold}" / "model.json").is_file()
+                )
+                plan = json.loads(
+                    (out / f"comparison-plan-fold-{fold}.json").read_text()
+                )
+                self.assertIn("validation", plan)
+            self.assertTrue((out / "summary.csv").is_file())
+
+    def test_cross_validation_folds_reject_a_saved_plan(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            train, test = annotated_grid(root / "fixture")
+            source = plan_for(TrainingData([train]), 79, "W1", "W2")
+            path = root / "plan.json"
+            path.write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, "do not pass --plan"):
+                main(
+                    [
+                        "compare",
+                        "--train",
+                        str(train),
+                        "--test",
+                        str(test),
+                        "--architectures",
+                        "resnet18",
+                        "--plan",
+                        str(path),
+                        "--cross-validation-folds",
+                        "2",
+                        "--allow-no-validation",
+                        "--output",
+                        str(root / "out"),
+                    ]
+                )
+
     def test_no_validation_requires_an_explicit_opt_out_before_training(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
