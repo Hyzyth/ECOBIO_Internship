@@ -233,7 +233,7 @@ For roughly 60 occupied wells, reserve about 12 individuals for validation. The 
 | Selected poor-pose individual | 1 | Manually chosen low diversity |
 | Selected rich-pose individual | 1 | Manually chosen high diversity |
 
-That is **at most 10 selections per architecture / 30 training runs** for three approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
+That is **at most 10 selections per architecture / 50 training runs** for five approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
 
 “Full” means all remaining training individuals after validation is reserved, not training on validation animals. The validation annotation budget is **additional to every training budget**, including the one-well comparisons; report it. This answers how much data the model needs to fit, with a common development budget. One-well training does not provide its own independent validation animals.
 
@@ -241,11 +241,11 @@ Do not randomly divide frames: neighbouring frames of the same fly would leak it
 
 For a later robustness study, regenerate a plan for each `--validation-folds 5 --validation-fold 0` through `4`, then compare each plan into a new directory. Folds hold out whole individuals, never random frames; poor/rich individuals stay in training. This multiplies compute by five and is optional after a fixed-holdout pilot. Test grids never choose the best fold. Prefer additional independent experiments over treating thousands of correlated frames as thousands of independent examples.
 
-## 7. Train the three approaches
+## 7. Train the five approaches
 
-Approaches are `resnet18` (appearance), `sleap-rf` (anatomy plus separate occupancy forest), and `deepethogram` (optical flow, two-stream visual features and TGM sequence classification).
+Approaches are `resnet18` (appearance), `resnet50` (deeper appearance ResNet), `sleap-rf` (anatomy plus separate occupancy forest), `deepethogram` (optical flow, two-stream visual features and TGM sequence classification), and `temporal-cnn` (a 3D CNN that classifies causal RGB clips directly, so temporality lives inside the convolution stack instead of a separate TGM).
 
-Start with three selections: **9 training runs** across the three approaches. The full new protocol has **30 runs** (10 selections × 3 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
+Start with three selections: **15 training runs** across the five approaches. The full new protocol has **50 runs** (10 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
 
 ```bash
 python tools/model_suite.py compare \
@@ -271,7 +271,7 @@ python tools/model_suite.py compare \
   --device cuda --output "$DATA_DIR/comparison-full"
 ```
 
-This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 sleap-rf` for independent images, or choose any one approach. Model B is the only approach needing `--pose-model`.
+This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 resnet50 sleap-rf` for independent images, or choose any one approach. `resnet50` shares `--resnet-batch-size`; `temporal-cnn` shares `--temporal-batch-size` and, like `deepethogram`, requires ordered sequences. Model B is the only approach needing `--pose-model`.
 
 ### Live progress, loss logs and GPU throughput
 

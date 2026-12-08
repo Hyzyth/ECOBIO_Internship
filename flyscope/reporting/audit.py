@@ -80,7 +80,9 @@ def audit(root, output, pose=None, training_log=None):
     reports = []
     for path in sorted(root.rglob("*.json")):
         if (
-            not path.name.startswith(("resnet18-", "deepethogram-", "sleap-rf-"))
+            not path.name.startswith(
+                ("resnet18-", "resnet50-", "deepethogram-", "sleap-rf-", "temporal-cnn-")
+            )
             or output in path.parents
         ):
             continue

@@ -22,7 +22,9 @@ def main():
     compact = []
     sources = []
     for file in sorted(Path(args.results).rglob("*.json")):
-        if not file.name.startswith(("resnet18-", "deepethogram-", "sleap-rf-")):
+        if not file.name.startswith(
+            ("resnet18-", "resnet50-", "deepethogram-", "sleap-rf-", "temporal-cnn-")
+        ):
             continue
         raw = file.read_bytes()
         source_hash = hashlib.sha256(raw).hexdigest()

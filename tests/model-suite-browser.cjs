@@ -80,7 +80,13 @@ const { step, openOptions } = require("./workflow-helpers.cjs");
   await page.locator("#occupancy").selectOption("empty");
   assert.match(await page.locator("#prediction").textContent(), /EMPTY/);
   await openOptions(page, "modelOptions");
-  for (const kind of ["resnet18", "sleap-rf", "deepethogram"]) {
+  for (const kind of [
+    "resnet18",
+    "resnet50",
+    "sleap-rf",
+    "deepethogram",
+    "temporal-cnn",
+  ]) {
     const model = await page.evaluate(
       (kind) =>
         models.find(
@@ -236,7 +242,11 @@ const { step, openOptions } = require("./workflow-helpers.cjs");
       .locator("#model option")
       .evaluateAll((opts) =>
         opts
-          .filter((o) => o.textContent.startsWith("deepethogram"))
+          .filter(
+            (o) =>
+              o.textContent.startsWith("deepethogram") ||
+              o.textContent.startsWith("temporal-cnn"),
+          )
           .every((o) => o.disabled),
       ),
     true,

@@ -18,6 +18,7 @@ from flyscope.models.runtime import (
     POSE_PREPROCESSING,
     PoseWorker,
     make_resnet,
+    make_temporal_cnn,
     make_deepethogram,
     torch_setup,
     normalize,
@@ -55,8 +56,10 @@ def train_model(kind, data, run, out, args):
             args,
             {
                 "resnet18": "resnet_batch_size",
+                "resnet50": "resnet_batch_size",
                 "sleap-rf": "pose_batch_size",
                 "deepethogram": "temporal_batch_size",
+                "temporal-cnn": "temporal_batch_size",
             }[kind],
         )
         or args.batch_size
@@ -267,8 +270,10 @@ def train_model(kind, data, run, out, args):
         progress.plot()
     else:
         network = (
-            make_resnet(args.initialization)
-            if kind == "resnet18"
+            make_resnet(args.initialization, kind)
+            if kind in ("resnet18", "resnet50")
+            else make_temporal_cnn(args.window)
+            if kind == "temporal-cnn"
             else make_deepethogram(
                 args.window,
                 "scratch" if variant == "resnet-temporal" else args.initialization,
@@ -305,9 +310,12 @@ def train_model(kind, data, run, out, args):
             for name, parameter in network.named_parameters():
                 parameter.requires_grad = name.startswith("temporal.")
         if args.backbone == "frozen":
-            if kind == "resnet18":
+            if kind in ("resnet18", "resnet50"):
                 for name, parameter in network.named_parameters():
                     parameter.requires_grad = name.startswith("fc.")
+            elif kind == "temporal-cnn":
+                for name, parameter in network.named_parameters():
+                    parameter.requires_grad = name.startswith("head.")
             else:
                 for backbone in (network.spatial, network.flow):
                     for parameter in backbone.parameters():
@@ -521,7 +529,22 @@ def train_model(kind, data, run, out, args):
         def targets(batch):
             return torch.tensor([target(data, k) for k in batch], device=device)
 
-        if kind == "resnet18":
+        def prepare_clips(batch):
+            return host_tensor(
+                [
+                    im
+                    for k in batch
+                    for im in data.clip(k, args.image_size, args.window)
+                ],
+                device.type == "cuda",
+            )
+
+        def clips(batch, inputs):
+            return device_tensor(inputs, device).reshape(
+                len(batch), args.window, 3, args.image_size, args.image_size
+            )
+
+        if kind in ("resnet18", "resnet50"):
             validation_probabilities = optimize(
                 "appearance",
                 [p for p in network.parameters() if p.requires_grad],
@@ -537,6 +560,26 @@ def train_model(kind, data, run, out, args):
                     normalize(device_tensor(inputs, device))
                 ),
             )
+        elif kind == "temporal-cnn":
+            if any(
+                d.manifest.get("mode") != "sequence" or len(d.manifest["images"]) < 2
+                for d in data.datasets
+            ):
+                raise ValueError(
+                    "The temporal CNN requires ordered multi-frame sequences."
+                )
+            validation_probabilities = optimize(
+                "temporal_cnn",
+                [p for p in network.parameters() if p.requires_grad],
+                args.epochs,
+                lambda batch, inputs: classification_loss(
+                    network(normalize(clips(batch, inputs))), batch
+                ),
+                prepare_clips,
+                predict=lambda batch, inputs: network(
+                    normalize(clips(batch, inputs))
+                ),
+            )
         else:
             if any(
                 d.manifest.get("mode") != "sequence" or len(d.manifest["images"]) < 2
@@ -544,21 +587,6 @@ def train_model(kind, data, run, out, args):
             ):
                 raise ValueError(
                     "DeepEthogram training requires ordered multi-frame sequences."
-                )
-
-            def prepare_clips(batch):
-                return host_tensor(
-                    [
-                        im
-                        for k in batch
-                        for im in data.clip(k, args.image_size, args.window)
-                    ],
-                    device.type == "cuda",
-                )
-
-            def clips(batch, inputs):
-                return device_tensor(inputs, device).reshape(
-                    len(batch), args.window, 3, args.image_size, args.image_size
                 )
 
             if variant != "resnet-temporal":
@@ -814,8 +842,8 @@ def train_model(kind, data, run, out, args):
         "architecture": kind,
         "name": f"{kind} / {run['id']}",
         "image_size": args.image_size,
-        "window": args.window if kind == "deepethogram" else 1,
-        "requires_sequence": kind == "deepethogram",
+        "window": args.window if kind in ("deepethogram", "temporal-cnn") else 1,
+        "requires_sequence": kind in ("deepethogram", "temporal-cnn"),
         "preprocessing": data.preprocessing,
         "classes": CLASSES,
         "pose_preprocessing": POSE_PREPROCESSING if kind == "sleap-rf" else None,
@@ -828,9 +856,11 @@ def train_model(kind, data, run, out, args):
         ),
         "artifact_hashes": artifacts,
         "initialization": (
-            args.initialization
-            if kind != "sleap-rf"
-            else "fixed external SLEAP pose model"
+            "fixed external SLEAP pose model"
+            if kind == "sleap-rf"
+            else "scratch"
+            if kind == "temporal-cnn"
+            else args.initialization
         ),
         "backbone_mode": args.backbone if kind != "sleap-rf" else None,
         "pose_parent_sha256": (

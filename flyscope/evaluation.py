@@ -21,11 +21,13 @@ def evaluate_model(path, test, device="auto", progress=None, stop_after_awake=Fa
         )
     model = SuiteModel(path, device)
     meta = model.meta
-    if meta["architecture"] == "deepethogram" and (
+    if meta.get("requires_sequence") and (
         test.manifest.get("mode") != "sequence" or len(test.manifest["images"]) < 2
     ):
         model.close()
-        raise ValueError("DeepEthogram evaluation requires an ordered image sequence.")
+        raise ValueError(
+            "Sequence-requiring models (DeepEthogram, temporal CNN) need an ordered image sequence."
+        )
     if (
         test.sha in meta["training_dataset_sha256"]
         or test.manifest["experiment_id"] in meta["training_experiment_ids"]
