@@ -52,7 +52,7 @@ def plan_for(
         )
 
     run("all-annotated-wells", wells, seed)
-    for budget, repeats in [("half", 1), (10, 2), (5, 2)]:
+    for budget, repeats in [("half", 1), (10, 2)]:
         if budget == "half":
             count, name, seed_offset = max(1, len(occupied) // 2), "half", 555557
         else:
@@ -100,7 +100,7 @@ def plan_for(
     return {
         "kind": "flyscope-suite-plan",
         "schema_version": 2 if validation else 1,
-        "protocol": "full-half-10x2-5x2-poor-rich-v5",
+        "protocol": "full-half-10x2-poor-rich-v6",
         "seed": seed,
         "dataset_sha256": [d.sha for d in data.datasets],
         "runs": runs,

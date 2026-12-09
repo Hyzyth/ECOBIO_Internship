@@ -42,7 +42,6 @@
     const budgets = options.budgets || [
       { wells: "half", repeats: 1 },
       { wells: 10, repeats: 2 },
-      { wells: 5, repeats: 2 },
     ];
     for (const budget of budgets) {
       const isHalf = budget.wells === "half";
@@ -99,7 +98,7 @@
       seed,
       experiment_id: manifest.experiment_id,
       selection_unit: "well",
-      protocol: "full-grid-plus-half-10x2-5x2-poor-rich-v5",
+      protocol: "full-grid-plus-half-10x2-poor-rich-v6",
       eligible_individual_count: individuals.length,
       eligible_well_count: pool.length,
       detected_well_count: manifest.coverage?.detected_wells ?? pool.length,

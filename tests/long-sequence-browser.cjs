@@ -245,7 +245,7 @@ with zipfile.ZipFile(p/'long.zip') as z:
 d=Dataset(p/'dataset','train');assert len(d.images)==5400;assert len(d.annotations)==302400
 assert d.manifest['mode']=='sequence'
 assert len(d.geometry)==324000
-assert len(load_plan(d,p/'dataset/comparison-plan.json')['runs'])==8
+assert len(load_plan(d,p/'dataset/comparison-plan.json')['runs'])==6
 a=d.annotations['f101-well-0'];assert a['boundary_normalized'][0][0]==.2
 assert 'f1-well-57' not in d.annotations
 assert d.annotations['f5400-well-59']['label']=='empty'

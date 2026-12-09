@@ -228,11 +228,10 @@ For roughly 60 occupied wells, reserve about 12 individuals for validation. The 
 | All eligible **training-pool** wells, including Empty | 1 | Largest available training budget |
 | Half of the single individuals (rounded down) | 1 | Large random budget |
 | 10 random single individuals | 2 | Medium budget and selection variability |
-| 5 random single individuals | 2 | Small budget and selection variability |
 | Selected poor-pose individual | 1 | Manually chosen low diversity |
 | Selected rich-pose individual | 1 | Manually chosen high diversity |
 
-That is **at most 8 selections per architecture / 40 training runs** for five approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
+That is **at most 6 selections per architecture / 30 training runs** for five approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
 
 “Full” means all remaining training individuals after validation is reserved, not training on validation animals. The validation annotation budget is **additional to every training budget**, including the one-well comparisons; report it. This answers how much data the model needs to fit, with a common development budget. One-well training does not provide its own independent validation animals.
 
@@ -246,7 +245,7 @@ Alternatively, `model_suite.py compare --cross-validation-folds K` (without `--p
 
 Approaches are `resnet18` (appearance), `resnet50` (deeper appearance ResNet), `sleap-rf` (anatomy plus separate occupancy forest), `deepethogram` (optical flow, two-stream visual features and TGM sequence classification), and `temporal-cnn` (a 3D CNN that classifies causal RGB clips directly, so temporality lives inside the convolution stack instead of a separate TGM).
 
-Start with three selections: **15 training runs** across the five approaches. The full new protocol has **40 runs** (8 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
+Start with three selections: **15 training runs** across the five approaches. The full new protocol has **30 runs** (6 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
 
 **Model F · PoseForge + random forest** (`poseforge-rf`) is opt-in because it needs the external [NeLy-EPFL/poseforge](https://github.com/NeLy-EPFL/poseforge) package (simulation-based, zero-label Drosophila pose estimation; install it and its `production_models/keypoints3d` checkpoints following its Wiki — it is not in `requirements.txt`). Create a model directory with a `poseforge.json` pointing at the production `architecture_config` and `checkpoint` (record their SHA-256), then add `--architectures poseforge-rf --poseforge-model /path/to/that/dir`. PoseForge's 2D keypoints + confidences feed the same normalized pose features and occupancy/state forests as Model B; the checkpoint keeps a verified reference (`poseforge/poseforge.json` with `model_root`) instead of copying the large upstream weights. Its production model expects aligned single-fly frames at its working size (256×256), so inputs go through the same foreground-centering as Model B.
 

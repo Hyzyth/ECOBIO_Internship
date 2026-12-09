@@ -65,12 +65,12 @@ class ValidationProtocolTests(unittest.TestCase):
                     {"well_uid": well, "label": label},
                 )
         plan = plan_for(data, poor="W1", rich="W2", validation_fraction=0.2)
-        self.assertEqual(len(plan["runs"]), 8)
+        self.assertEqual(len(plan["runs"]), 6)
         self.assertEqual(len(plan["validation"]["well_uids"]), 12)
         self.assertEqual(len(plan["runs"][0]["well_uids"]), 48)
         self.assertEqual(
             [len(r["well_uids"]) for r in plan["runs"]],
-            [48, 24, 10, 10, 5, 5, 1, 1],
+            [48, 24, 10, 10, 1, 1],
         )
         self.assertEqual(plan["runs"][1]["id"], "random-half-1")
         for run in plan["runs"]:
