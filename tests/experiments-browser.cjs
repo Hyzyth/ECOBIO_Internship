@@ -95,8 +95,6 @@ for group in ['train','test']:
   await setup("train");
   await openOptions(page, "comparisonOptions");
   await page.locator("#comparisonSeed").fill("77");
-  await page.locator("#poorWell").fill("W1");
-  await page.locator("#richWell").fill("W2");
   await step(page, "review");
   await openOptions(page, "modelOptions");
   assert.equal(await page.locator("#predictionDetails").isVisible(), false);
@@ -175,8 +173,7 @@ for role in ['train','test']:
   assert sum(a['label']=='empty' for a in m['annotations'])==3;assert all(a['label_source'] in ['manual','manual_occupancy'] for a in m['annotations'])
   if role=='test':assert not any(name.startswith('crops/') for name in z.namelist());assert 'project.json' not in z.namelist();assert 'comparison-plan.json' not in z.namelist()
   else:
-   plan=json.loads(z.read('comparison-plan.json'));assert plan['seed']==77;assert plan['runs'][-2]['id']=='poor-poses';assert plan['runs'][-1]['id']=='rich-poses';assert len(plan['runs'])==5
-   assert len(plan['skipped'])==3
+   plan=json.loads(z.read('comparison-plan.json'));assert plan['seed']==77;assert [r['id'] for r in plan['runs']]==['all-annotated-wells','random-half-1'];assert len(plan['skipped'])==1
   z.extractall(p/role/'dataset')
 print('Partial grid train/test ZIPs, manual empty targets and fixed well plans passed.')
 `,
@@ -198,8 +195,7 @@ print('Partial grid train/test ZIPs, manual empty targets and fixed well plans p
         "legacy-model2",
         "--runs",
         "all-annotated-wells",
-        "poor-poses",
-        "rich-poses",
+        "random-half-1",
         "--epochs",
         "1",
         "--batch-size",
@@ -229,7 +225,7 @@ os.environ['FLYSCOPE_MODELS_DIR']=str(p);adapters=registered_adapters();assert l
 trained=next(a for k,a in adapters.items() if k.startswith('trained-'))
 content=(Path(${JSON.stringify(out)})/'test/dataset/images/frame-000001.png').read_bytes()
 r=trained.predict(content,[{'id':'w','points':[[0,0],[1,0],[1,1],[0,1]]}]);assert len(r)==1
-print('PASS both model trainers, identical full/poor/rich selections, learned occupancy and registered artifact prediction.')
+print('PASS both model trainers, identical full/half-grid selections, learned occupancy and registered artifact prediction.')
 `,
       ],
       { stdio: "inherit", cwd: path.resolve(__dirname, "..") },
@@ -251,8 +247,7 @@ print('PASS both model trainers, identical full/poor/rich selections, learned oc
         result,
         "--runs",
         "all-annotated-wells",
-        "poor-poses",
-        "rich-poses",
+        "random-half-1",
         "--pose-model",
         process.env.POSE_SMOKE_MODEL,
         "--epochs",
@@ -289,9 +284,9 @@ for file in models:
  m=json.loads(file.read_text());r=m['selection']['id']
  if r in selections:assert selections[r]==m['selection']
  selections[r]=m['selection']
-summary=json.loads((p/'summary.json').read_text());assert len(summary)==15
+summary=json.loads((p/'summary.json').read_text());assert len(summary)==10
 assert all(s['scored_annotations']==9 and s['unscored_predictions']==9 for s in summary)
-print('PASS real compact browser exports train all five architectures on identical full/poor/rich selections and score only held-out annotations.')`,
+print('PASS real compact browser exports train all five architectures on identical full/half-grid selections and score only held-out annotations.')`,
       ],
       { stdio: "inherit" },
     );

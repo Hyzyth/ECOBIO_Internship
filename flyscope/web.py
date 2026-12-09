@@ -110,7 +110,7 @@ def predict():
 def input_preview():
     from flyscope.imaging.geometry import parse_wells
     from flyscope.models.runtime import crop_rgb, pose_input
-    from flyscope.imaging.foreground import MASKED, ISOLATED, isolate
+    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, isolate, normalize_fly
     from flyscope.models.keras import crop_well, preprocess
     from flyscope.models.registry import ADAPTERS
 
@@ -125,7 +125,7 @@ def input_preview():
         if len(wells) != 1:
             raise ValueError("Select exactly one well.")
         mode = request.form.get("mode", "model")
-        if mode not in ("model", "fly"):
+        if mode not in ("model", "fly", "normalized"):
             raise ValueError("Unsupported preview mode.")
         adapter = ADAPTERS.get(request.form.get("model"))
         meta = adapter.metadata if adapter else {}
@@ -137,7 +137,13 @@ def input_preview():
         if not 32 <= size <= 1024:
             raise ValueError("Preview size must be between 32 and 1024.")
         points = wells[0]["points"]
-        preprocessing = ISOLATED if mode == "fly" else meta.get("preprocessing", MASKED)
+        preprocessing = (
+            NORMALIZED
+            if mode == "normalized"
+            else ISOLATED
+            if mode == "fly"
+            else meta.get("preprocessing", MASKED)
+        )
         crop, mask = crop_well(image, points)
         status = "well_mask"
         if preprocessing.startswith("legacy-"):
@@ -147,11 +153,25 @@ def input_preview():
             rgb, _ = crop_rgb(image, points, size, preprocessing)
             if preprocessing == ISOLATED:
                 _, status = isolate(crop, mask)
-            if mode == "model" and meta.get("architecture") == "sleap-rf":
-                pose_meta = json.loads(
-                    (adapter.path.parent / "pose/pose.json").read_text()
+            if preprocessing == NORMALIZED:
+                _, status = normalize_fly(crop, mask)
+            if mode == "model" and meta.get("architecture") in (
+                "sleap-rf",
+                "poseforge-rf",
+            ):
+                pose_dir = (
+                    adapter.path.parent / "pose"
+                    if meta["architecture"] == "sleap-rf"
+                    else adapter.path.parent / "poseforge"
                 )
-                size = pose_meta["configuration"]["size"]
+                pose_meta = json.loads(
+                    (pose_dir / ("pose.json" if meta["architecture"] == "sleap-rf" else "poseforge.json")).read_text()
+                )
+                size = (
+                    pose_meta["configuration"]["size"]
+                    if meta["architecture"] == "sleap-rf"
+                    else int(pose_meta.get("working_size", 256))
+                )
                 rgb = cv2.resize(pose_input(rgb), (size, size))
                 status += "_pose_centered"
 

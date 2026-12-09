@@ -82,3 +82,52 @@ class PoseLabels(unittest.TestCase):
             _, test = grids(root / "fixture")
             with self.assertRaisesRegex(ValueError, "Expected a train"):
                 prepare(test, root / "labels")
+
+    def test_whole_individual_folds_cover_every_group_exactly_once(self):
+        from flyscope.training.pose_quality import fold_split
+
+        examples = [
+            (None, None, None, {"group_id": f"fly-{g}", "frame": f})
+            for g in range(5)
+            for f in range(3)
+        ]
+        held = []
+        for fold in range(3):
+            fit, val, split = fold_split(examples, 3, fold, seed=7)
+            self.assertEqual(split["unit"], "whole individual")
+            self.assertEqual(split["fold_index"], fold)
+            groups = {e[3]["group_id"] for e in val}
+            held.extend(groups)
+            self.assertFalse({e[3]["group_id"] for e in fit} & groups)
+            self.assertEqual(len(val), 3 * len(groups))
+        self.assertEqual(
+            sorted(held), sorted({e[3]["group_id"] for e in examples})
+        )
+        with self.assertRaisesRegex(ValueError, "at least two folds"):
+            fold_split(examples, 1, 0)
+        with self.assertRaisesRegex(ValueError, "Not enough independent individuals"):
+            fold_split(examples, 6, 0)
+
+    def test_translation_augmentation_moves_keypoints_with_the_image(self):
+        import numpy as np
+        from types import SimpleNamespace
+
+        from flyscope.training.pose_quality import augment_example
+
+        image = np.zeros((16, 16, 3), np.uint8)
+        image[5, 2] = 255
+        rng = SimpleNamespace(integers=lambda *a: 0, uniform=lambda lo, hi: hi)
+        shifted, points, _, _ = augment_example(
+            (image, np.array([[2.0, 5.0]]), np.array([True]), {}),
+            rng,
+            max_translate=0.25,
+        )
+        np.testing.assert_array_equal(points, [[6.0, 9.0]])
+        np.testing.assert_array_equal(shifted[9, 6], [255, 255, 255])
+        # Without a translation budget the RNG is never asked for one.
+        rng = SimpleNamespace(integers=lambda *a: 1)
+        rotated, points, _, _ = augment_example(
+            (image, np.array([[2.0, 5.0]]), np.array([True]), {}), rng
+        )
+        np.testing.assert_array_equal(points, [[5, 13]])
+        np.testing.assert_array_equal(rotated[13, 5], [255, 255, 255])

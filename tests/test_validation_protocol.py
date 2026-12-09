@@ -64,14 +64,15 @@ class ValidationProtocolTests(unittest.TestCase):
                     dataset,
                     {"well_uid": well, "label": label},
                 )
-        plan = plan_for(data, poor="W1", rich="W2", validation_fraction=0.2)
-        self.assertEqual(len(plan["runs"]), 10)
+        plan = plan_for(data, validation_fraction=0.2)
+        self.assertEqual(len(plan["runs"]), 4)
         self.assertEqual(len(plan["validation"]["well_uids"]), 12)
         self.assertEqual(len(plan["runs"][0]["well_uids"]), 48)
         self.assertEqual(
             [len(r["well_uids"]) for r in plan["runs"]],
-            [48, 25, 10, 10, 5, 5, 2, 2, 1, 1],
+            [48, 24, 10, 10],
         )
+        self.assertEqual(plan["runs"][1]["id"], "random-half-1")
         for run in plan["runs"]:
             self.assertFalse(
                 set(run["well_uids"]) & set(plan["validation"]["well_uids"])
@@ -81,7 +82,7 @@ class ValidationProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             train, _ = annotated_grid(root / "fixture")
-            source = plan_for(TrainingData([train]), 79, "W1", "W2")
+            source = plan_for(TrainingData([train]), 79)
             old = root / "old-plan.json"
             old.write_text(json.dumps(source))
             original = old.read_bytes()
@@ -101,7 +102,10 @@ class ValidationProtocolTests(unittest.TestCase):
             self.assertEqual(old.read_bytes(), original)
             new = checked_plan(TrainingData([train]), root / "new-plan.json")
             self.assertEqual(new["seed"], 79)
-            self.assertEqual(new["runs"][-2:], source["runs"][-2:])
+            self.assertEqual(
+                [(r["id"], r["seed"]) for r in new["runs"]],
+                [(r["id"], r["seed"]) for r in source["runs"]],
+            )
             self.assertEqual(
                 new["source_plan_sha256"], hashlib.sha256(original).hexdigest()
             )
@@ -112,7 +116,7 @@ class ValidationProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             train, _ = annotated_grid(Path(temporary) / "fixture")
             data = TrainingData([train])
-            plan = plan_for(data, 2026, "W1", "W2", validation_wells=["W4"])
+            plan = plan_for(data, 2026, validation_wells=["W4"])
             validation = plan["validation"]
             self.assertEqual(len(validation["annotation_ids"]), 6)
             for run in plan["runs"]:
@@ -120,14 +124,6 @@ class ValidationProtocolTests(unittest.TestCase):
                 self.assertFalse(
                     set(run["annotation_ids"]) & set(validation["annotation_ids"])
                 )
-            self.assertEqual(
-                len(
-                    next(r for r in plan["runs"] if r["id"] == "poor-poses")[
-                        "annotation_ids"
-                    ]
-                ),
-                6,
-            )
             path = Path(temporary) / "plan.json"
             path.write_text(json.dumps(plan))
             self.assertEqual(checked_plan(data, path), plan)
@@ -152,12 +148,120 @@ class ValidationProtocolTests(unittest.TestCase):
             held_out = []
             for index in range(3):
                 plan = plan_for(
-                    data, 42, "W1", "W2", validation_folds=3, validation_fold=index
+                    data, 42, validation_folds=3, validation_fold=index
                 )
                 held_out.extend(plan["validation"]["well_uids"])
-                self.assertEqual(len(plan["validation"]["annotation_ids"]), 6)
-            self.assertEqual(len(set(held_out)), 3)
-            self.assertEqual(len(held_out), 3)
+                self.assertGreaterEqual(len(plan["validation"]["annotation_ids"]), 6)
+            # Every foldable well is held out exactly once across the folds.
+            self.assertEqual(len(set(held_out)), len(held_out))
+            self.assertEqual(len(held_out), 5)
+
+
+    def test_cross_validation_folds_train_every_fold_and_aggregate_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            train, test = annotated_grid(root / "fixture")
+            out = root / "cv"
+            main(
+                [
+                    "compare",
+                    "--train",
+                    str(train),
+                    "--test",
+                    str(test),
+                    "--architectures",
+                    "resnet18",
+                    "--runs",
+                    "all-annotated-wells",
+                    "--cross-validation-folds",
+                    "2",
+                    "--epochs",
+                    "1",
+                    "--batch-size",
+                    "4",
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(out),
+                ]
+            )
+            summary = json.loads((out / "cross-validation.json").read_text())
+            entry = summary["results"]["resnet18 / all-annotated-wells"]
+            self.assertEqual(entry["fold_count"], 2)
+            self.assertEqual([f["fold"] for f in entry["folds"]], [0, 1])
+            self.assertIsNotNone(entry["mean_balanced_nll"])
+            for fold in (0, 1):
+                self.assertTrue(
+                    (out / "resnet18" / "all-annotated-wells" / f"fold-{fold}" / "model.json").is_file()
+                )
+                plan = json.loads(
+                    (out / f"comparison-plan-fold-{fold}.json").read_text()
+                )
+                self.assertIn("validation", plan)
+            self.assertTrue((out / "summary.csv").is_file())
+
+    def test_cross_validation_folds_reject_a_saved_plan(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            train, test = annotated_grid(root / "fixture")
+            source = plan_for(TrainingData([train]), 79)
+            path = root / "plan.json"
+            path.write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, "do not pass --plan"):
+                main(
+                    [
+                        "compare",
+                        "--train",
+                        str(train),
+                        "--test",
+                        str(test),
+                        "--architectures",
+                        "resnet18",
+                        "--plan",
+                        str(path),
+                        "--cross-validation-folds",
+                        "2",
+                        "--allow-no-validation",
+                        "--output",
+                        str(root / "out"),
+                    ]
+                )
+
+    def test_dense_transition_sampling_keeps_the_onset_window_and_thins_far_frames(self):
+        from flyscope.training.sampling import dense_transition_targets
+
+        with tempfile.TemporaryDirectory() as temporary:
+            train, _ = annotated_grid(Path(temporary) / "fixture")
+            data = TrainingData([train])
+            plan = plan_for(data, 2026, validation_fraction=0.2)
+            run = plan["runs"][0]
+            thinned, report = dense_transition_targets(data, run, radius=1)
+            self.assertEqual(report["method"], "transition-dense-chronological-v1")
+            self.assertTrue(report["chronological_order"])
+            # Fixture labels: coma on frames 0-1, awake from frame 2 on, so
+            # occupied wells have onset frame 2; radius 1 keeps frames 1-3
+            # plus the ends (0 and 5) and thins frame 4 (distance 2, stride 2).
+            by_well = {}
+            for k in thinned["annotation_ids"]:
+                a = data.annotations[k][1]
+                by_well.setdefault(a["well_uid"], []).append(a["frame_index"])
+            for well, frames in by_well.items():
+                if data.occupied[data.identity(data.annotations[run["annotation_ids"][0]][0], well)]:
+                    self.assertEqual(sorted(frames), [0, 1, 2, 3, 5])
+            self.assertLess(len(thinned["annotation_ids"]), len(run["annotation_ids"]))
+            order = [
+                (
+                    data.annotations[k][0].sha,
+                    data.annotations[k][1]["well_uid"],
+                    data.annotations[k][1]["frame_index"],
+                )
+                for k in thinned["annotation_ids"]
+            ]
+            self.assertEqual(order, sorted(order))
+            self.assertFalse(
+                set(thinned["annotation_ids"])
+                & set(plan["validation"]["annotation_ids"])
+            )
 
     def test_no_validation_requires_an_explicit_opt_out_before_training(self):
         with tempfile.TemporaryDirectory() as temporary:

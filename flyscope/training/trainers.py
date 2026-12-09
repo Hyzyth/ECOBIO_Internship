@@ -58,6 +58,7 @@ def train_model(kind, data, run, out, args):
                 "resnet18": "resnet_batch_size",
                 "resnet50": "resnet_batch_size",
                 "sleap-rf": "pose_batch_size",
+                "poseforge-rf": "pose_batch_size",
                 "deepethogram": "temporal_batch_size",
                 "temporal-cnn": "temporal_batch_size",
             }[kind],
@@ -108,22 +109,33 @@ def train_model(kind, data, run, out, args):
         if kind == "deepethogram"
         else None
     )
-    if kind == "sleap-rf":
-        if not args.pose_model:
-            raise ValueError(
-                "SLEAP/RF needs a trained pose model. Run sleap_pose.py train on the creator's SLP dataset first."
-            )
+    if kind in ("sleap-rf", "poseforge-rf"):
         from sklearn.ensemble import RandomForestClassifier
 
-        pose_source = Path(args.pose_model).resolve()
-        pose_preprocessing = json.loads((pose_source / "pose.json").read_text()).get(
-            "source_crop_preprocessing"
-        )
-        if pose_preprocessing is not None and pose_preprocessing != data.preprocessing:
-            raise ValueError(
-                "The CCRT pose parent was trained with different crop preprocessing. Fine-tune anatomy on matching pose inputs before fitting the forests."
+        if kind == "sleap-rf":
+            if not args.pose_model:
+                raise ValueError(
+                    "SLEAP/RF needs a trained pose model. Run sleap_pose.py train on the creator's SLP dataset first."
+                )
+            pose_source = Path(args.pose_model).resolve()
+            pose_preprocessing = json.loads((pose_source / "pose.json").read_text()).get(
+                "source_crop_preprocessing"
             )
-        worker = PoseWorker(pose_source, device=args.device)
+            if pose_preprocessing is not None and pose_preprocessing != data.preprocessing:
+                raise ValueError(
+                    "The CCRT pose parent was trained with different crop preprocessing. Fine-tune anatomy on matching pose inputs before fitting the forests."
+                )
+            worker = PoseWorker(pose_source, device=args.device)
+        else:
+            pose_source = Path(args.poseforge_model).resolve()
+            from flyscope.models.poseforge import PoseForgeWorker, read_model
+
+            pose_preprocessing = read_model(pose_source).get("source_crop_preprocessing")
+            if pose_preprocessing is not None and pose_preprocessing != data.preprocessing:
+                raise ValueError(
+                    "The PoseForge model expects a different crop preprocessing. Use --foreground matching its source_crop_preprocessing."
+                )
+            worker = PoseForgeWorker(pose_source, device=args.device)
         features = []
         pose_eligible = []
         extraction_ids = ids + validation_ids
@@ -825,11 +837,22 @@ def train_model(kind, data, run, out, args):
     (out / "recovery-policy-search.json").write_text(
         json.dumps({"policy": policy, "candidates": candidates}, indent=2)
     )
-    if kind == "sleap-rf":
+    if kind in ("sleap-rf", "poseforge-rf"):
         (out / "forest.json").write_text(json.dumps(payload))
-        (out / "pose").mkdir()
-        for name in ("pose.pt", "pose.json"):
-            shutil.copy2(pose_source / name, out / "pose" / name)
+        if kind == "sleap-rf":
+            (out / "pose").mkdir()
+            for name in ("pose.pt", "pose.json"):
+                shutil.copy2(pose_source / name, out / "pose" / name)
+        else:
+            # The PoseForge checkpoint can be large; keep its verified
+            # reference (with recorded SHA-256) instead of a copy, and point
+            # back at the original model directory for the upstream files.
+            (out / "poseforge").mkdir()
+            descriptor = json.loads((pose_source / "poseforge.json").read_text())
+            descriptor["model_root"] = str(pose_source)
+            (out / "poseforge" / "poseforge.json").write_text(
+                json.dumps(descriptor, indent=2)
+            )
     else:
         torch.save(payload, out / "model.pt")
     artifacts = {
@@ -846,7 +869,9 @@ def train_model(kind, data, run, out, args):
         "requires_sequence": kind in ("deepethogram", "temporal-cnn"),
         "preprocessing": data.preprocessing,
         "classes": CLASSES,
-        "pose_preprocessing": POSE_PREPROCESSING if kind == "sleap-rf" else None,
+        "pose_preprocessing": (
+            POSE_PREPROCESSING if kind in ("sleap-rf", "poseforge-rf") else None
+        ),
         "selection": run,
         "class_support": dict(Counter(CLASSES[i] for i in labels)),
         "training_dataset_sha256": [d.sha for d in data.datasets],
@@ -858,13 +883,19 @@ def train_model(kind, data, run, out, args):
         "initialization": (
             "fixed external SLEAP pose model"
             if kind == "sleap-rf"
+            else "fixed external PoseForge pose model"
+            if kind == "poseforge-rf"
             else "scratch"
             if kind == "temporal-cnn"
             else args.initialization
         ),
-        "backbone_mode": args.backbone if kind != "sleap-rf" else None,
+        "backbone_mode": args.backbone if kind not in ("sleap-rf", "poseforge-rf") else None,
         "pose_parent_sha256": (
-            digest(pose_source / "pose.pt") if pose_source else None
+            digest(pose_source / "pose.pt")
+            if kind == "sleap-rf" and pose_source
+            else digest(pose_source / "poseforge.json")
+            if pose_source
+            else None
         ),
         "recovery_policy": policy,
         "validation": (
@@ -946,7 +977,7 @@ def train_model(kind, data, run, out, args):
         from flyscope.models.upstream import WHEEL_SHA256
 
         meta["upstream_architectures_sha256"] = WHEEL_SHA256
-    if kind == "sleap-rf":
+    if kind in ("sleap-rf", "poseforge-rf"):
         meta["pose_quality_policy"] = dict(POSE_QUALITY_POLICY)
     meta["version"] = model_version(meta)
     (out / "model.json").write_text(json.dumps(meta, indent=2))

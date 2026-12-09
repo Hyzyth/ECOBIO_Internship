@@ -21,8 +21,15 @@ def resolve_wells(data, values):
     for value in values:
         matching = [w for w in available if w == value or data.well_names[w] == value]
         if len(matching) != 1:
+            if not matching:
+                raise ValueError(
+                    f"Well {value!r} has no eligible annotated frames in the training "
+                    "grids. Annotate and review it first, or use its qualified ID "
+                    "'manifest-hash-prefix::well-uid' from a saved plan."
+                )
             raise ValueError(
-                f"Well {value!r} is absent or ambiguous; use its qualified ID."
+                f"Well ID {value!r} is ambiguous across training grids; use its "
+                f"qualified ID from a saved plan. Candidates: {sorted(matching)}."
             )
         result.append(matching[0])
     return sorted(set(result))
@@ -60,7 +67,7 @@ def make_validation(
             chosen = set().union(*(g for g in groups.values() if g & chosen))
         if chosen & set(protected) - empty:
             raise ValueError(
-                "Validation cannot contain the protected poor/rich training individuals."
+                "Validation cannot contain protected training individuals."
             )
     else:
         candidates = sorted(k for k, group in groups.items() if not group & protected)

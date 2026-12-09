@@ -739,8 +739,6 @@ function setBusy(value) {
     "cropPadding",
     "cropEncoding",
     "comparisonSeed",
-    "poorWell",
-    "richWell",
     "experiment",
     "saveDraft",
     "drawWell",
@@ -2048,8 +2046,6 @@ async function exportDataset(toFolder = false) {
         role: $("datasetTest").checked ? "test" : "train",
         comparisons: {
           seed: Number($("comparisonSeed").value),
-          poor_well_id: $("poorWell").value,
-          rich_well_id: $("richWell").value,
         },
       },
     );

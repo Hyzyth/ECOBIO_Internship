@@ -4,14 +4,12 @@ import json
 import random
 from pathlib import Path
 from flyscope.data.datasets import load_plan
-from .validation import make_validation, validate_split, resolve_wells
+from .validation import make_validation, validate_split
 
 
 def plan_for(
     data,
     seed=2026,
-    poor=None,
-    rich=None,
     validation_fraction=0,
     validation_wells=None,
     validation_folds=None,
@@ -20,12 +18,11 @@ def plan_for(
 ):
     samples = data.annotations
     wells = sorted({data.identity(d, a["well_uid"]) for d, a in samples.values()})
-    protected = resolve_wells(data, [value for value in (poor, rich) if value])
     validation = make_validation(
         data,
         seed,
         validation_fraction,
-        protected,
+        (),
         validation_wells,
         validation_folds,
         validation_fold,
@@ -52,7 +49,11 @@ def plan_for(
         )
 
     run("all-annotated-wells", wells, seed)
-    for count, repeats in [(25, 1), (10, 2), (5, 2), (2, 2)]:
+    for budget, repeats in [("half", 1), (10, 2)]:
+        if budget == "half":
+            count, name, seed_offset = max(1, len(occupied) // 2), "half", 555557
+        else:
+            count, name, seed_offset = budget, str(budget), budget * 100003
         if len(occupied) < count:
             skipped.append(
                 {
@@ -63,25 +64,16 @@ def plan_for(
             )
             continue
         for n in range(repeats):
-            run_seed = (seed + count * 100003 + n) % 2**32
+            run_seed = (seed + seed_offset + n) % 2**32
             run(
-                f"random-{count}-{n+1}",
+                f"random-{name}-{n+1}",
                 random.Random(run_seed).sample(occupied, count),
                 run_seed,
             )
-    for name, value in [("poor-poses", poor), ("rich-poses", rich)]:
-        if not value:
-            continue
-        matching = [w for w in occupied if w == value or data.well_names[w] == value]
-        if len(matching) != 1:
-            raise ValueError(
-                "Poor/rich well ID is absent or ambiguous across grids; use its qualified ID from the plan."
-            )
-        run(name, matching, seed)
     return {
         "kind": "flyscope-suite-plan",
         "schema_version": 2 if validation else 1,
-        "protocol": "full-25x1-10x2-5x2-2x2-poor-rich-v4",
+        "protocol": "full-half-10x2-v7",
         "seed": seed,
         "dataset_sha256": [d.sha for d in data.datasets],
         "runs": runs,
@@ -92,7 +84,7 @@ def plan_for(
     }
 
 
-def checked_plan(data, path=None, seed=2026, poor=None, rich=None):
+def checked_plan(data, path=None, seed=2026):
     if path is None and len(data.datasets) == 1:
         candidate = data.datasets[0].root / "comparison-plan.json"
         if candidate.is_file():
@@ -122,7 +114,7 @@ def checked_plan(data, path=None, seed=2026, poor=None, rich=None):
         if set(plan.get("dataset_sha256", [])) != {d.sha for d in data.datasets}:
             raise ValueError("Plan is bound to different training manifests.")
     else:
-        plan = plan_for(data, seed, poor, rich)
+        plan = plan_for(data, seed)
     names = set()
     validate_split(data, plan)
     for run in plan["runs"]:

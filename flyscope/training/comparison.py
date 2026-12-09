@@ -28,9 +28,88 @@ from flyscope.training.trainers import train_model
 
 from .data import TrainingData
 from .plans import plan_for, checked_plan
-from flyscope.imaging.foreground import MASKED, ISOLATED
-from .sampling import thin_targets
+from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED
+from .sampling import thin_targets, dense_transition_targets
 from flyscope.evaluation import model_paths, finish_evaluation
+
+
+def fold_validation_summary(meta):
+    """Validation-side summary of one trained checkpoint; test data is never read."""
+    validation = meta.get("validation") or {}
+    policy = (meta.get("recovery_policy") or {}).get("selection") or {}
+    summary = {
+        "policy_status": policy.get("status"),
+        "automatic_recovery_confirmation": (meta.get("recovery_policy") or {}).get(
+            "automatic_confirmation"
+        ),
+        "selected_epochs": validation.get("selected_epochs"),
+        "class_support": validation.get("class_support"),
+    }
+    forest = validation.get("forest_metrics") or {}
+    if forest:
+        summary["balanced_nll"] = forest.get("balanced_nll")
+        summary["balanced_accuracy"] = forest.get("balanced_accuracy")
+        summary["coma_recall"] = (forest.get("class_recall") or {}).get("coma")
+    else:
+        losses = (meta.get("training") or {}).get("validation_loss") or {}
+        values = [
+            value
+            for series in losses.values()
+            for value in (series or [])
+            if value is not None
+        ]
+        summary["best_balanced_nll"] = min(values) if values else None
+    return summary
+
+
+def cross_validation_summary(paths, folds):
+    """Aggregate per-fold validation metrics for every architecture/run pair."""
+    import statistics
+
+    grouped = {}
+    for path in paths:
+        meta = json.loads(Path(path).read_text())
+        key = f"{meta['architecture']} / {meta['selection']['id']}"
+        fold = int(Path(path).parent.name.removeprefix("fold-"))
+        grouped.setdefault(key, []).append(
+            {
+                "fold": fold,
+                "model": str(path),
+                "version": meta.get("version"),
+                **fold_validation_summary(meta),
+            }
+        )
+    results = {}
+    for key, entries in sorted(grouped.items()):
+        entries.sort(key=lambda e: e["fold"])
+        nlls = [
+            e.get("balanced_nll", e.get("best_balanced_nll"))
+            for e in entries
+            if e.get("balanced_nll", e.get("best_balanced_nll")) is not None
+        ]
+        accuracies = [
+            e["balanced_accuracy"] for e in entries if e.get("balanced_accuracy")
+        ]
+        results[key] = {
+            "folds": entries,
+            "fold_count": len(entries),
+            "mean_balanced_nll": (
+                statistics.fmean(nlls) if nlls else None
+            ),
+            "std_balanced_nll": (statistics.pstdev(nlls) if len(nlls) > 1 else 0.0),
+            "mean_balanced_accuracy": (
+                statistics.fmean(accuracies) if accuracies else None
+            ),
+            "policy_statuses": [e["policy_status"] for e in entries],
+            "note": "Whole-well folds from the training grid(s) only; these are development estimates, not unbiased test performance. Test grids never select folds, checkpoints or policies.",
+        }
+    return {
+        "kind": "flyscope-cross-validation",
+        "schema_version": 1,
+        "folds": folds,
+        "unit": "well",
+        "results": results,
+    }
 
 
 def main(argv=None):
@@ -40,11 +119,9 @@ def main(argv=None):
     planning.add_argument("--train", nargs="+", required=True)
     planning.add_argument("--output", required=True)
     planning.add_argument("--seed", type=int)
-    planning.add_argument("--poor-well")
-    planning.add_argument("--rich-well")
     planning.add_argument(
         "--source-plan",
-        help="Existing export plan: inherit its seed and poor/rich individuals, then create a NEW validation-aware plan",
+        help="Existing export plan: inherit its seed, then create a NEW validation-aware plan",
     )
     planning.add_argument("--validation-fraction", type=float, default=0.2)
     planning.add_argument("--validation-wells", nargs="+")
@@ -57,14 +134,35 @@ def main(argv=None):
     compare.add_argument(
         "--architectures",
         nargs="+",
-        choices=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
-        default=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
+        choices=[
+            "resnet18",
+            "resnet50",
+            "sleap-rf",
+            "poseforge-rf",
+            "deepethogram",
+            "temporal-cnn",
+        ],
+        default=[
+            "resnet18",
+            "resnet50",
+            "sleap-rf",
+            "deepethogram",
+            "temporal-cnn",
+        ],
     )
     compare.add_argument("--runs", nargs="+")
     compare.add_argument("--pose-model")
+    compare.add_argument(
+        "--poseforge-model",
+        help="PoseForge model directory containing poseforge.json (production_models from NeLy-EPFL/poseforge); required for poseforge-rf",
+    )
     compare.add_argument("--seed", type=int, default=2026)
-    compare.add_argument("--poor-well")
-    compare.add_argument("--rich-well")
+    compare.add_argument(
+        "--cross-validation-folds",
+        type=int,
+        default=1,
+        help="Train every architecture/run on each of K whole-well folds (fold i reserved for validation, checkpoint and policy selection); per-fold checkpoints land in fold-i/ subfolders and validation metrics are aggregated in cross-validation.json. Builds fresh per-fold plans, so do not pass --plan.",
+    )
     compare.add_argument("--epochs", type=int, default=5)
     compare.add_argument("--flow-epochs", type=int, default=3)
     compare.add_argument("--sequence-epochs", type=int, default=5)
@@ -103,14 +201,21 @@ def main(argv=None):
     compare.add_argument("--image-size", type=int, default=128)
     compare.add_argument(
         "--foreground",
-        choices=["well", "fly"],
+        choices=["well", "fly", "normalized"],
         default="well",
-        help="Fly uses versioned contrast isolation; train NEW checkpoints and inspect previews first",
+        help="Fly uses versioned contrast isolation; normalized additionally stretches contrast/luminosity, boosts local contrast so legs pop, and rotates the fly horizontal on white; train NEW checkpoints and inspect previews first",
     )
     compare.add_argument(
         "--thin-static",
         action="store_true",
         help="Thin repetitive fitting targets per well; preserve validation and temporal context",
+    )
+    compare.add_argument(
+        "--dense-transitions",
+        type=int,
+        default=0,
+        metavar="RADIUS",
+        help="Keep every frame within +-RADIUS of each well's first Coma->Awake onset and thin the rest chronologically with growing stride (default 0 disables); cannot be combined with --thin-static",
     )
     compare.add_argument(
         "--motion-delta",
@@ -223,24 +328,13 @@ def main(argv=None):
     announce("starting", force=True, command=args.command, output=args.output)
     if args.command == "plan":
         data = TrainingData(args.train, announce)
-        poor, rich, seed = (
-            args.poor_well,
-            args.rich_well,
-            args.seed if args.seed is not None else 2026,
-        )
+        seed = args.seed if args.seed is not None else 2026
         if args.source_plan:
             source = checked_plan(data, args.source_plan)
             seed = args.seed if args.seed is not None else source["seed"]
-            for run in source["runs"]:
-                if run["id"] == "poor-poses" and poor is None:
-                    poor = run["well_uids"][0]
-                if run["id"] == "rich-poses" and rich is None:
-                    rich = run["well_uids"][0]
         plan = plan_for(
             data,
             seed,
-            poor,
-            rich,
             args.validation_fraction,
             args.validation_wells,
             args.validation_folds,
@@ -285,10 +379,13 @@ def main(argv=None):
             or args.patience < 0
             or args.min_delta < 0
             or args.weight_decay < 0
+            or args.cross_validation_folds < 1
             or args.rf_min_samples_leaf < 1
             or args.rf_max_depth < 1
             or not 1 <= args.motion_delta <= 255
             or args.motion_pixels < 1
+            or args.dense_transitions < 0
+            or (args.dense_transitions > 0 and args.thin_static)
             or args.static_keep_every < 1
             or args.transition_radius < 0
             or any(
@@ -306,7 +403,13 @@ def main(argv=None):
                 "A frozen backbone requires ImageNet initialization; do not freeze random features."
             )
         data = TrainingData(args.train, announce)
-        data.preprocessing = ISOLATED if args.foreground == "fly" else MASKED
+        data.preprocessing = (
+            NORMALIZED
+            if args.foreground == "normalized"
+            else ISOLATED
+            if args.foreground == "fly"
+            else MASKED
+        )
         if any(
             kind in args.architectures for kind in ("deepethogram", "temporal-cnn")
         ) and any(
@@ -318,7 +421,27 @@ def main(argv=None):
             )
         for train in data.datasets:
             check_holdouts(train, tests)
-        plan = checked_plan(data, args.plan, args.seed, args.poor_well, args.rich_well)
+        fold_plans = None
+        if args.cross_validation_folds > 1:
+            if args.plan:
+                raise ValueError(
+                    "--cross-validation-folds builds fresh per-fold plans; do not pass --plan together with it."
+                )
+            from .validation import validate_split
+
+            fold_plans = []
+            for fold in range(args.cross_validation_folds):
+                fold_plan = plan_for(
+                    data,
+                    args.seed,
+                    validation_folds=args.cross_validation_folds,
+                    validation_fold=fold,
+                )
+                validate_split(data, fold_plan)
+                fold_plans.append(fold_plan)
+            plan = fold_plans[0]
+        else:
+            plan = checked_plan(data, args.plan, args.seed)
         selected = [
             r for r in plan["runs"] if args.runs is None or r["id"] in args.runs
         ]
@@ -339,11 +462,15 @@ def main(argv=None):
             )
         if not args.validation and not args.allow_no_validation:
             raise ValueError(
-                "This plan has no independent validation wells. Create a NEW plan with `model_suite.py plan --source-plan ORIGINAL_PLAN --validation-fraction 0.2 ...`. Use --allow-no-validation only for an explicitly unvalidated legacy run or software smoke test."
+                "This plan has no independent validation wells. Create a NEW plan with `model_suite.py plan --source-plan ORIGINAL_PLAN --validation-fraction 0.2 ...`, or use --cross-validation-folds K. Use --allow-no-validation only for an explicitly unvalidated legacy run or software smoke test."
             )
         if "sleap-rf" in args.architectures and not args.pose_model:
             raise ValueError(
                 "Train the external SLEAP pose model first, then provide --pose-model."
+            )
+        if "poseforge-rf" in args.architectures and not args.poseforge_model:
+            raise ValueError(
+                "Provide --poseforge-model: a directory with poseforge.json pointing at the NeLy-EPFL/poseforge production keypoints3d model (see its Wiki)."
             )
     else:
         paths = model_paths(args.models)
@@ -364,82 +491,171 @@ def main(argv=None):
             },
         )
         if args.command == "compare":
-            (out / "comparison-plan.json").write_text(json.dumps(plan, indent=2))
             # Fail before a costly cache build if requested CUDA is unavailable.
             device = torch_setup(args.seed, args.device)
             progress.emit("device_ready", force=True, device=str(device))
-            progress.emit(
-                "validation_split" if args.validation else "warning_no_validation",
-                force=True,
-                validation={
-                    k: v
-                    for k, v in (args.validation or {}).items()
-                    if k != "annotation_ids"
-                },
+            context_frames = (
+                2 * (args.window - 1)
+                if any(
+                    kind in args.architectures
+                    for kind in ("deepethogram", "temporal-cnn")
+                )
+                else 0
             )
-            progress.emit(
-                "suite_start",
-                force=True,
-                selections=len(selected),
-                architectures=args.architectures,
-                training_runs=len(selected) * len(args.architectures),
-            )
-            if not args.no_cache:
-                data.cache = CropCache.prepare(
-                    data,
-                    selected
-                    + (
-                        [{"annotation_ids": args.validation["annotation_ids"]}]
-                        if args.validation
-                        else []
-                    ),
-                    args.image_size,
-                    (
-                        2 * (args.window - 1)
-                        if any(
-                            kind in args.architectures
-                            for kind in ("deepethogram", "temporal-cnn")
+
+            def train_selection(runs, fold_label=""):
+                args.training_sampling = {}
+                if args.thin_static or args.dense_transitions > 0:
+                    sampler = (
+                        (lambda run: dense_transition_targets(data, run, args.dense_transitions))
+                        if args.dense_transitions > 0
+                        else lambda run: thin_targets(
+                            data,
+                            run,
+                            args.image_size,
+                            args.motion_delta,
+                            args.motion_pixels,
+                            args.static_keep_every,
+                            args.transition_radius,
                         )
-                        else 0
-                    ),
-                    args.cache_dir or out.parent / ".flyscope-training-cache",
-                    progress,
-                    args.cache_workers,
-                )
-                data.rgb.cache_clear()
-            args.training_sampling = {}
-            if args.thin_static:
-                sampled = [
-                    thin_targets(
-                        data,
-                        run,
-                        args.image_size,
-                        args.motion_delta,
-                        args.motion_pixels,
-                        args.static_keep_every,
-                        args.transition_radius,
                     )
-                    for run in selected
-                ]
-                args.training_sampling = {run["id"]: report for run, report in sampled}
-                selected = [run for run, _ in sampled]
-                (out / "training-sampling.json").write_text(
-                    json.dumps(args.training_sampling, indent=2)
-                )
+                    sampled = [sampler(run) for run in runs]
+                    args.training_sampling = {
+                        run["id"]: report for run, report in sampled
+                    }
+                    runs = [run for run, _ in sampled]
+                    name = (
+                        f"training-sampling-{fold_label}.json"
+                        if fold_label
+                        else "training-sampling.json"
+                    )
+                    (out / name).write_text(
+                        json.dumps(args.training_sampling, indent=2)
+                    )
+                    progress.emit(
+                        "targets_thinned",
+                        force=True,
+                        fold=fold_label or None,
+                        runs={
+                            k: {
+                                f: v[f]
+                                for f in ("original_targets", "retained_targets")
+                            }
+                            for k, v in args.training_sampling.items()
+                        },
+                    )
+                trained = []
+                for kind in args.architectures:
+                    for run in runs:
+                        destination = out / kind / run["id"]
+                        if fold_label:
+                            destination = destination / fold_label
+                        trained.append(
+                            train_model(kind, data, run, destination, args)
+                        )
+                return trained
+
+            if fold_plans is None:
+                (out / "comparison-plan.json").write_text(json.dumps(plan, indent=2))
                 progress.emit(
-                    "targets_thinned",
+                    "validation_split" if args.validation else "warning_no_validation",
                     force=True,
-                    runs={
-                        k: {f: v[f] for f in ("original_targets", "retained_targets")}
-                        for k, v in args.training_sampling.items()
+                    validation={
+                        k: v
+                        for k, v in (args.validation or {}).items()
+                        if k != "annotation_ids"
                     },
                 )
-            paths = []
-            for kind in args.architectures:
-                for run in selected:
-                    paths.append(
-                        train_model(kind, data, run, out / kind / run["id"], args)
+                progress.emit(
+                    "suite_start",
+                    force=True,
+                    selections=len(selected),
+                    architectures=args.architectures,
+                    training_runs=len(selected) * len(args.architectures),
+                )
+                if not args.no_cache:
+                    data.cache = CropCache.prepare(
+                        data,
+                        selected
+                        + (
+                            [{"annotation_ids": args.validation["annotation_ids"]}]
+                            if args.validation
+                            else []
+                        ),
+                        args.image_size,
+                        context_frames,
+                        args.cache_dir or out.parent / ".flyscope-training-cache",
+                        progress,
+                        args.cache_workers,
                     )
+                    data.rgb.cache_clear()
+                paths = train_selection(selected)
+            else:
+                progress.emit(
+                    "cross_validation_start",
+                    force=True,
+                    folds=len(fold_plans),
+                    unit="well",
+                    selections=len(selected),
+                    architectures=args.architectures,
+                    training_runs=len(selected)
+                    * len(args.architectures)
+                    * len(fold_plans),
+                )
+                if not args.no_cache:
+                    cache_runs = []
+                    for fold_plan in fold_plans:
+                        cache_runs.extend(fold_plan["runs"])
+                        cache_runs.append(
+                            {
+                                "annotation_ids": fold_plan["validation"][
+                                    "annotation_ids"
+                                ]
+                            }
+                        )
+                    data.cache = CropCache.prepare(
+                        data,
+                        cache_runs,
+                        args.image_size,
+                        context_frames,
+                        args.cache_dir or out.parent / ".flyscope-training-cache",
+                        progress,
+                        args.cache_workers,
+                    )
+                    data.rgb.cache_clear()
+                paths = []
+                for fold, fold_plan in enumerate(fold_plans):
+                    fold_label = f"fold-{fold}"
+                    (out / f"comparison-plan-{fold_label}.json").write_text(
+                        json.dumps(fold_plan, indent=2)
+                    )
+                    args.validation = fold_plan["validation"]
+                    progress.emit(
+                        "validation_split",
+                        force=True,
+                        fold=fold,
+                        validation={
+                            k: v
+                            for k, v in fold_plan["validation"].items()
+                            if k != "annotation_ids"
+                        },
+                    )
+                    fold_selected = [
+                        r
+                        for r in fold_plan["runs"]
+                        if args.runs is None or r["id"] in args.runs
+                    ]
+                    paths.extend(train_selection(fold_selected, fold_label))
+                summary = cross_validation_summary(paths, len(fold_plans))
+                (out / "cross-validation.json").write_text(
+                    json.dumps(summary, indent=2)
+                )
+                progress.emit(
+                    "cross_validation_complete",
+                    force=True,
+                    folds=len(fold_plans),
+                    models=len(paths),
+                )
         finish_evaluation(
             paths, tests, out, args.device, progress, args.stop_after_awake
         )

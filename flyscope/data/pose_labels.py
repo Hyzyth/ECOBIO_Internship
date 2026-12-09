@@ -73,11 +73,17 @@ def prepare(
     nodes = list(nodes)
     if articulated:
         nodes.extend(n for n in JOINTS if n not in nodes)
-    from flyscope.imaging.foreground import MASKED, ISOLATED
+    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED
 
-    if foreground not in ("well", "fly"):
-        raise ValueError("Foreground must be well or fly.")
-    preprocessing = ISOLATED if foreground == "fly" else MASKED
+    if foreground not in ("well", "fly", "normalized"):
+        raise ValueError("Foreground must be well, fly or normalized.")
+    preprocessing = (
+        NORMALIZED
+        if foreground == "normalized"
+        else ISOLATED
+        if foreground == "fly"
+        else MASKED
+    )
     labels = {
         (a["well_uid"], a["frame_index"]): a["label"]
         for a in data.annotations.values()

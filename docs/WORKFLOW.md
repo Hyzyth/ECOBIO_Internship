@@ -166,7 +166,7 @@ Parent hash and skeleton must match. If you trained `pose-overhead`, use that di
 
 ### Inspect pose quality before training all forests
 
-New pose training reserves whole videos when available. With the public single-video example, it holds out a contiguous labeled time block with a raw-frame gap; the same animals may recur, so this does not demonstrate cross-animal generalization. Equal foreground/background heatmap loss prevents mostly blank pixels from dominating. Seeded rotations move images and keypoints together without guessing left/right swaps. Best checkpoints are selected using held-out PCK@0.05 (pixel error breaks ties), with patience 5.
+New pose training reserves whole videos when available. With the public single-video example, it holds out a contiguous labeled time block with a raw-frame gap; the same animals may recur, so this does not demonstrate cross-animal generalization. Equal foreground/background heatmap loss prevents mostly blank pixels from dominating. Seeded rotations move images and keypoints together without guessing left/right swaps, and a small random translation (`--augment-translate`, default 5% of the image side; `0` disables it) moves the animal inside the well crop the same way. Best checkpoints are selected using held-out PCK@0.05 (pixel error breaks ties), with patience 5. Add `--validation-folds K` to also train K whole-individual fold models under `folds/fold-i/` and write `cross-validation.json` with per-fold and mean PCK per node, so one arbitrary holdout does not decide the reported pose quality. The root `pose.pt` keeps the standard single split and stays loadable everywhere.
 
 `pose-validation/metrics.json` reports PCK, localization error, peak coverage and per-node results. `pose-validation/overlays.jpg` shows predicted peaks and human keypoints. A low heatmap loss alone is not evidence of accurate anatomy.
 
@@ -210,7 +210,7 @@ The diagnostic uses the saved validation identities by default. Inspect its HTML
 
 ## 6. Create the shared training and validation plan
 
-Keep the app’s exported plan as a provenance record. Create a **new plan** that reserves whole validation individuals before drawing training selections. Existing annotations need no changes. The command inherits your seed and poor/rich Well IDs from the exported plan:
+Keep the app’s exported plan as a provenance record. Create a **new plan** that reserves whole validation individuals before drawing training selections. Existing annotations need no changes. The command inherits your seed from the exported plan:
 
 ```bash
 python tools/model_suite.py plan \
@@ -219,39 +219,39 @@ python tools/model_suite.py plan \
   --validation-fraction 0.2 --output "$DATA_DIR/validation-plan.json"
 ```
 
-Alternatively omit `--source-plan` and supply `--seed 2026 --poor-well W12 --rich-well W45` with your chosen IDs. With several grids, ambiguous IDs require `manifest-hash-prefix::well-uid`, available in a saved plan.
+Alternatively omit `--source-plan` and supply `--seed 2026`.
 
-For roughly 60 occupied wells, reserve about 12 individuals for validation. The poor/rich training individuals are protected from this holdout. No frame of a validation individual enters a training loss, including temporal context for a training well. All eligible annotations of each selected training well stay together.
+For roughly 60 occupied wells, reserve about 12 individuals for validation. No frame of a validation individual enters a training loss, including temporal context for a training well. All eligible annotations of each selected training well stay together.
 
 | Selection | Runs per architecture | Purpose |
 | --- | ---: | --- |
 | All eligible **training-pool** wells, including Empty | 1 | Largest available training budget |
-| 25 random single individuals | 1 | About half of the remaining pool |
+| Half of the single individuals (rounded down) | 1 | Large random budget |
 | 10 random single individuals | 2 | Medium budget and selection variability |
-| 5 random single individuals | 2 | Small budget and selection variability |
-| 2 random single individuals | 2 | Extreme scarcity and selection variability |
-| Selected poor-pose individual | 1 | Manually chosen low diversity |
-| Selected rich-pose individual | 1 | Manually chosen high diversity |
 
-That is **at most 10 selections per architecture / 50 training runs** for five approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
+That is **at most 4 selections per architecture / 20 training runs** for five approaches. Oversized budgets are skipped. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
 
 “Full” means all remaining training individuals after validation is reserved, not training on validation animals. The validation annotation budget is **additional to every training budget**, including the one-well comparisons; report it. This answers how much data the model needs to fit, with a common development budget. One-well training does not provide its own independent validation animals.
 
 Do not randomly divide frames: neighbouring frames of the same fly would leak its appearance and temporal context. The default holds out whole individuals within the training grid; shared lighting/camera background means it is less demanding than a new experiment. With enough training grids use `--validation-unit grid`, or explicitly choose validation wells with `--validation-wells W3 W8`. Leave the independent test grid outside `--train`.
 
-For a later robustness study, regenerate a plan for each `--validation-folds 5 --validation-fold 0` through `4`, then compare each plan into a new directory. Folds hold out whole individuals, never random frames; poor/rich individuals stay in training. This multiplies compute by five and is optional after a fixed-holdout pilot. Test grids never choose the best fold. Prefer additional independent experiments over treating thousands of correlated frames as thousands of independent examples.
+For a later robustness study, regenerate a plan for each `--validation-folds 5 --validation-fold 0` through `4`, then compare each plan into a new directory. Folds hold out whole individuals, never random frames. This multiplies compute by five and is optional after a fixed-holdout pilot. Test grids never choose the best fold. Prefer additional independent experiments over treating thousands of correlated frames as thousands of independent examples.
+
+Alternatively, `model_suite.py compare --cross-validation-folds K` (without `--plan`) trains every architecture/run on each of K whole-well folds in one command: fold `i` is reserved for validation, checkpoint selection and policy selection, checkpoints land in `<architecture>/<run>/fold-i/`, per-fold plans are saved as `comparison-plan-fold-i.json`, every fold is evaluated on the test grid(s) as usual, and `cross-validation.json` aggregates per-fold validation NLL/accuracy and policy statuses. Use it when a single 80/20 holdout gives unstable model or policy choices; it still only uses training-grid wells, so it remains a development estimate, not an unbiased test score.
 
 ## 7. Train the five approaches
 
 Approaches are `resnet18` (appearance), `resnet50` (deeper appearance ResNet), `sleap-rf` (anatomy plus separate occupancy forest), `deepethogram` (optical flow, two-stream visual features and TGM sequence classification), and `temporal-cnn` (a 3D CNN that classifies causal RGB clips directly, so temporality lives inside the convolution stack instead of a separate TGM).
 
-Start with three selections: **15 training runs** across the five approaches. The full new protocol has **50 runs** (10 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
+Start with three selections: **15 training runs** across the five approaches. The full new protocol has **30 runs** (6 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
+
+**Model F · PoseForge + random forest** (`poseforge-rf`) is opt-in because it needs the external [NeLy-EPFL/poseforge](https://github.com/NeLy-EPFL/poseforge) package (simulation-based, zero-label Drosophila pose estimation; install it and its `production_models/keypoints3d` checkpoints following its Wiki — it is not in `requirements.txt`). Create a model directory with a `poseforge.json` pointing at the production `architecture_config` and `checkpoint` (record their SHA-256), then add `--architectures poseforge-rf --poseforge-model /path/to/that/dir`. PoseForge's 2D keypoints + confidences feed the same normalized pose features and occupancy/state forests as Model B; the checkpoint keeps a verified reference (`poseforge/poseforge.json` with `model_root`) instead of copying the large upstream weights. Its production model expects aligned single-fly frames at its working size (256×256), so inputs go through the same foreground-centering as Model B.
 
 ```bash
 python tools/model_suite.py compare \
   --train "$DATA_DIR/train-grid" --plan "$DATA_DIR/validation-plan.json" \
   --test "$DATA_DIR/test-grid-1" --pose-model "$DATA_DIR/pose-base" \
-  --runs all-annotated-wells poor-poses rich-poses \
+  --runs all-annotated-wells random-half-1 \
   --epochs 5 --flow-epochs 3 --sequence-epochs 5 \
   --batch-size 4 --image-size 128 --window 5 \
   --policy auto --false-awake-cost 2 --patience 3 \
@@ -271,7 +271,7 @@ python tools/model_suite.py compare \
   --device cuda --output "$DATA_DIR/comparison-full"
 ```
 
-This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 resnet50 sleap-rf` for independent images, or choose any one approach. `resnet50` shares `--resnet-batch-size`; `temporal-cnn` shares `--temporal-batch-size` and, like `deepethogram`, requires ordered sequences. Model B is the only approach needing `--pose-model`.
+This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 resnet50 sleap-rf` for independent images, or choose any one approach. `resnet50` shares `--resnet-batch-size`; `temporal-cnn` shares `--temporal-batch-size` and, like `deepethogram`, requires ordered sequences. Model B needs `--pose-model`; `poseforge-rf` needs `--poseforge-model` (see above). All other approaches train from the crops directly.
 
 ### Live progress, loss logs and GPU throughput
 
@@ -313,7 +313,11 @@ Defaults fine-tune ImageNet backbones; `--backbone frozen` is an explicit low-da
 
 Epoch counts are **maximums**. Every supervised neural stage evaluates reserved validation individuals after each epoch, monitors balanced negative log likelihood, stops after `--patience 3` epochs without improvement and restores its best checkpoint. Optical flow selects its best held-out photometric loss, which is not a behavior accuracy score. Forests use bounded depth/leaf size and report held-out class metrics. `training.csv` and `loss.png` show both training and validation. `model.json` records supports, split fingerprint and selected epochs.
 
-Default `--balance well-class` gives equal mass to represented classes and, within each class, to contributing individuals. `--false-awake-cost 2` adds an explicit Coma/Empty cost. All selected targets are still visited; weights do not invent missing classes. `--balance class` and `none` are available for controlled ablations. AdamW weight decay and regularized forests reduce memorization risk; they do not establish generalization. No belly-up appearance penalty is guessed from state labels.
+Default `--balance well-class` gives equal mass to represented classes and, within each class, to contributing individuals, so Coma and Awake contribute comparable loss mass even when Awake frames outnumber Coma frames. `--false-awake-cost 2` adds an explicit Coma/Empty cost. All selected targets are still visited; weights do not invent missing classes. `--balance class` and `none` are available for controlled ablations. AdamW weight decay and regularized forests reduce memorization risk; they do not establish generalization. No belly-up appearance penalty is guessed from state labels.
+
+To avoid feeding `wells × frames` near-duplicate static frames, `--dense-transitions RADIUS` keeps **every** frame within ±RADIUS of each well's first Coma→Awake onset (plus the sequence ends) and thins the rest chronologically with a stride growing with distance from the onset (`transition-dense-chronological-v1` in `training-sampling.json`); validation wells and temporal context are never thinned, and the retained list stays chronological per well. It cannot be combined with `--thin-static`.
+
+`--foreground normalized` (new checkpoints only) applies a deterministic, non-ML normalization (`masked-fly-normalized-white-rgb-v1`): contrast isolation on a white background, percentile contrast/luminosity stretch, CLAHE + unsharp local contrast so **legs pop**, then rotation to a canonical horizontal pose (wider abdomen end on the right, from foreground geometry only — no anatomical labels, no left/right swap). Inspect the app's *Normalized fly on white* preview before training. A pose parent trained with different crop preprocessing is rejected, so fine-tune SLEAP (or point PoseForge) at matching inputs first. Inverted-color output was not kept: dark fly on white matched the existing models' input convention better.
 
 **Leave `--policy auto` enabled.** After restoring the best checkpoint, training searches confidence thresholds and sustained-Awake durations using the same reserved validation pool, with no test predictions. It requires observed Coma before irreversible Awake confirmation. Candidates must have at most 5% false-early events among informative validation wells and detect at least 80% of observed recoveries. Among feasible candidates it prioritizes false-early events, recovery coverage, onset delay and then confirmation latency. The full 50-candidate audit is saved as `recovery-policy-search.json` in each checkpoint directory.
 
@@ -375,7 +379,7 @@ python tools/model_experiments.py evaluate \
 python tools/model_experiments.py compare \
   --train "$DATA_DIR/train-grid" --test "$DATA_DIR/test-grid-1" \
   --models legacy-model1 legacy-model2 --epochs 5 --batch-size 4 \
-  --runs all-annotated-wells poor-poses rich-poses \
+  --runs all-annotated-wells random-half-1 \
   --output "$DATA_DIR/original-finetuning"
 ```
 
@@ -414,7 +418,7 @@ python tools/validate_model_suite.py \
   --pose-model "$DATA_DIR/pose-smoke" --output "$DATA_DIR/suite-smoke"
 ```
 
-This trains/reloads nine checkpoints (three approaches × full/poor/rich), executes all temporal stages and scores an independent partly annotated synthetic grid. CI uses the same requirements with CPU wheels for its GPU-less runner. Optional Linux browser checks use Node and Playwright as development tools only; the application and model commands do not require them. After the smoke command above, start the app in a second terminal with `FLYSCOPE_SUITE_MODELS_DIR="$DATA_DIR/suite-smoke/results" python app.py`, then run:
+This trains/reloads six checkpoints (three approaches × full/half-grid), executes all temporal stages and scores an independent partly annotated synthetic grid. CI uses the same requirements with CPU wheels for its GPU-less runner. Optional Linux browser checks use Node and Playwright as development tools only; the application and model commands do not require them. After the smoke command above, start the app in a second terminal with `FLYSCOPE_SUITE_MODELS_DIR="$DATA_DIR/suite-smoke/results" python app.py`, then run:
 
 ```bash
 npm install --prefix /tmp/flyscope-browser playwright@1.63.0

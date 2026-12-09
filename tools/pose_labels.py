@@ -29,7 +29,7 @@ def main():
     )
     p.add_argument(
         "--foreground",
-        choices=["well", "fly"],
+        choices=["well", "fly", "normalized"],
         default="well",
         help="Match the NEW behavior checkpoint's crop preprocessing",
     )
