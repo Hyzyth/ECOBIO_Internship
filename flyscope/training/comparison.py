@@ -119,11 +119,9 @@ def main(argv=None):
     planning.add_argument("--train", nargs="+", required=True)
     planning.add_argument("--output", required=True)
     planning.add_argument("--seed", type=int)
-    planning.add_argument("--poor-well")
-    planning.add_argument("--rich-well")
     planning.add_argument(
         "--source-plan",
-        help="Existing export plan: inherit its seed and poor/rich individuals, then create a NEW validation-aware plan",
+        help="Existing export plan: inherit its seed, then create a NEW validation-aware plan",
     )
     planning.add_argument("--validation-fraction", type=float, default=0.2)
     planning.add_argument("--validation-wells", nargs="+")
@@ -159,8 +157,6 @@ def main(argv=None):
         help="PoseForge model directory containing poseforge.json (production_models from NeLy-EPFL/poseforge); required for poseforge-rf",
     )
     compare.add_argument("--seed", type=int, default=2026)
-    compare.add_argument("--poor-well")
-    compare.add_argument("--rich-well")
     compare.add_argument(
         "--cross-validation-folds",
         type=int,
@@ -317,11 +313,6 @@ def main(argv=None):
             help="Seconds between live progress messages; all batch losses are recorded",
         )
     args = p.parse_args(argv)
-    for attribute in ("poor_well", "rich_well"):
-        value = getattr(args, attribute, None)
-        if isinstance(value, str):
-            value = value.strip() or None
-            setattr(args, attribute, value)
 
     # Dataset hashes can take minutes on a large grid. Be visible even before
     # validation succeeds and the output directory may safely be created.
@@ -337,24 +328,13 @@ def main(argv=None):
     announce("starting", force=True, command=args.command, output=args.output)
     if args.command == "plan":
         data = TrainingData(args.train, announce)
-        poor, rich, seed = (
-            args.poor_well,
-            args.rich_well,
-            args.seed if args.seed is not None else 2026,
-        )
+        seed = args.seed if args.seed is not None else 2026
         if args.source_plan:
             source = checked_plan(data, args.source_plan)
             seed = args.seed if args.seed is not None else source["seed"]
-            for run in source["runs"]:
-                if run["id"] == "poor-poses" and poor is None:
-                    poor = run["well_uids"][0]
-                if run["id"] == "rich-poses" and rich is None:
-                    rich = run["well_uids"][0]
         plan = plan_for(
             data,
             seed,
-            poor,
-            rich,
             args.validation_fraction,
             args.validation_wells,
             args.validation_folds,
@@ -454,8 +434,6 @@ def main(argv=None):
                 fold_plan = plan_for(
                     data,
                     args.seed,
-                    args.poor_well,
-                    args.rich_well,
                     validation_folds=args.cross_validation_folds,
                     validation_fold=fold,
                 )
@@ -463,7 +441,7 @@ def main(argv=None):
                 fold_plans.append(fold_plan)
             plan = fold_plans[0]
         else:
-            plan = checked_plan(data, args.plan, args.seed, args.poor_well, args.rich_well)
+            plan = checked_plan(data, args.plan, args.seed)
         selected = [
             r for r in plan["runs"] if args.runs is None or r["id"] in args.runs
         ]

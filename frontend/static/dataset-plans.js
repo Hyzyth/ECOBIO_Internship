@@ -77,28 +77,13 @@
         );
       }
     }
-    for (const kind of ["poor", "rich"]) {
-      const name = options[kind + "_well_id"]?.trim();
-      if (!name) continue;
-      const matches = (manifest.wells || []).filter(
-        (w) =>
-          w.well_id === name &&
-          pool.includes(w.well_uid) &&
-          w.occupancy === "single",
-      );
-      if (matches.length !== 1)
-        throw Error(
-          `${kind} pose well ID must identify one annotated, single-individual well.`,
-        );
-      runs.push(make(kind + "-poses", [matches[0].well_uid], seed));
-    }
     return {
       schema_version: 1,
       kind: "flyscope-comparison-plan",
       seed,
       experiment_id: manifest.experiment_id,
       selection_unit: "well",
-      protocol: "full-grid-plus-half-10x2-poor-rich-v6",
+      protocol: "full-grid-plus-half-10x2-v7",
       eligible_individual_count: individuals.length,
       eligible_well_count: pool.length,
       detected_well_count: manifest.coverage?.detected_wells ?? pool.length,

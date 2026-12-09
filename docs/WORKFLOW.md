@@ -210,7 +210,7 @@ The diagnostic uses the saved validation identities by default. Inspect its HTML
 
 ## 6. Create the shared training and validation plan
 
-Keep the app’s exported plan as a provenance record. Create a **new plan** that reserves whole validation individuals before drawing training selections. Existing annotations need no changes. The command inherits your seed and poor/rich Well IDs from the exported plan:
+Keep the app’s exported plan as a provenance record. Create a **new plan** that reserves whole validation individuals before drawing training selections. Existing annotations need no changes. The command inherits your seed from the exported plan:
 
 ```bash
 python tools/model_suite.py plan \
@@ -219,25 +219,23 @@ python tools/model_suite.py plan \
   --validation-fraction 0.2 --output "$DATA_DIR/validation-plan.json"
 ```
 
-Alternatively omit `--source-plan` and supply `--seed 2026 --poor-well W12 --rich-well W45` with your chosen IDs. With several grids, ambiguous IDs require `manifest-hash-prefix::well-uid`, available in a saved plan.
+Alternatively omit `--source-plan` and supply `--seed 2026`.
 
-For roughly 60 occupied wells, reserve about 12 individuals for validation. The poor/rich training individuals are protected from this holdout. No frame of a validation individual enters a training loss, including temporal context for a training well. All eligible annotations of each selected training well stay together.
+For roughly 60 occupied wells, reserve about 12 individuals for validation. No frame of a validation individual enters a training loss, including temporal context for a training well. All eligible annotations of each selected training well stay together.
 
 | Selection | Runs per architecture | Purpose |
 | --- | ---: | --- |
 | All eligible **training-pool** wells, including Empty | 1 | Largest available training budget |
 | Half of the single individuals (rounded down) | 1 | Large random budget |
 | 10 random single individuals | 2 | Medium budget and selection variability |
-| Selected poor-pose individual | 1 | Manually chosen low diversity |
-| Selected rich-pose individual | 1 | Manually chosen high diversity |
 
-That is **at most 6 selections per architecture / 30 training runs** for five approaches. Oversized budgets are skipped; unspecified poor/rich selections are omitted. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
+That is **at most 4 selections per architecture / 20 training runs** for five approaches. Oversized budgets are skipped. Random selections contain occupied single-individual wells; Empty wells remain in the full training pool. Repetitions may overlap. Every architecture uses exactly the same saved selections and validation pool. Existing 15/40-selection plans remain readable and unchanged; regenerate a plan to use the smaller protocol.
 
 “Full” means all remaining training individuals after validation is reserved, not training on validation animals. The validation annotation budget is **additional to every training budget**, including the one-well comparisons; report it. This answers how much data the model needs to fit, with a common development budget. One-well training does not provide its own independent validation animals.
 
 Do not randomly divide frames: neighbouring frames of the same fly would leak its appearance and temporal context. The default holds out whole individuals within the training grid; shared lighting/camera background means it is less demanding than a new experiment. With enough training grids use `--validation-unit grid`, or explicitly choose validation wells with `--validation-wells W3 W8`. Leave the independent test grid outside `--train`.
 
-For a later robustness study, regenerate a plan for each `--validation-folds 5 --validation-fold 0` through `4`, then compare each plan into a new directory. Folds hold out whole individuals, never random frames; poor/rich individuals stay in training. This multiplies compute by five and is optional after a fixed-holdout pilot. Test grids never choose the best fold. Prefer additional independent experiments over treating thousands of correlated frames as thousands of independent examples.
+For a later robustness study, regenerate a plan for each `--validation-folds 5 --validation-fold 0` through `4`, then compare each plan into a new directory. Folds hold out whole individuals, never random frames. This multiplies compute by five and is optional after a fixed-holdout pilot. Test grids never choose the best fold. Prefer additional independent experiments over treating thousands of correlated frames as thousands of independent examples.
 
 Alternatively, `model_suite.py compare --cross-validation-folds K` (without `--plan`) trains every architecture/run on each of K whole-well folds in one command: fold `i` is reserved for validation, checkpoint selection and policy selection, checkpoints land in `<architecture>/<run>/fold-i/`, per-fold plans are saved as `comparison-plan-fold-i.json`, every fold is evaluated on the test grid(s) as usual, and `cross-validation.json` aggregates per-fold validation NLL/accuracy and policy statuses. Use it when a single 80/20 holdout gives unstable model or policy choices; it still only uses training-grid wells, so it remains a development estimate, not an unbiased test score.
 
@@ -253,7 +251,7 @@ Start with three selections: **15 training runs** across the five approaches. Th
 python tools/model_suite.py compare \
   --train "$DATA_DIR/train-grid" --plan "$DATA_DIR/validation-plan.json" \
   --test "$DATA_DIR/test-grid-1" --pose-model "$DATA_DIR/pose-base" \
-  --runs all-annotated-wells poor-poses rich-poses \
+  --runs all-annotated-wells random-half-1 \
   --epochs 5 --flow-epochs 3 --sequence-epochs 5 \
   --batch-size 4 --image-size 128 --window 5 \
   --policy auto --false-awake-cost 2 --patience 3 \
@@ -381,7 +379,7 @@ python tools/model_experiments.py evaluate \
 python tools/model_experiments.py compare \
   --train "$DATA_DIR/train-grid" --test "$DATA_DIR/test-grid-1" \
   --models legacy-model1 legacy-model2 --epochs 5 --batch-size 4 \
-  --runs all-annotated-wells poor-poses rich-poses \
+  --runs all-annotated-wells random-half-1 \
   --output "$DATA_DIR/original-finetuning"
 ```
 
@@ -420,7 +418,7 @@ python tools/validate_model_suite.py \
   --pose-model "$DATA_DIR/pose-smoke" --output "$DATA_DIR/suite-smoke"
 ```
 
-This trains/reloads nine checkpoints (three approaches × full/poor/rich), executes all temporal stages and scores an independent partly annotated synthetic grid. CI uses the same requirements with CPU wheels for its GPU-less runner. Optional Linux browser checks use Node and Playwright as development tools only; the application and model commands do not require them. After the smoke command above, start the app in a second terminal with `FLYSCOPE_SUITE_MODELS_DIR="$DATA_DIR/suite-smoke/results" python app.py`, then run:
+This trains/reloads six checkpoints (three approaches × full/half-grid), executes all temporal stages and scores an independent partly annotated synthetic grid. CI uses the same requirements with CPU wheels for its GPU-less runner. Optional Linux browser checks use Node and Playwright as development tools only; the application and model commands do not require them. After the smoke command above, start the app in a second terminal with `FLYSCOPE_SUITE_MODELS_DIR="$DATA_DIR/suite-smoke/results" python app.py`, then run:
 
 ```bash
 npm install --prefix /tmp/flyscope-browser playwright@1.63.0

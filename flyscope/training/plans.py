@@ -4,14 +4,12 @@ import json
 import random
 from pathlib import Path
 from flyscope.data.datasets import load_plan
-from .validation import make_validation, validate_split, resolve_wells
+from .validation import make_validation, validate_split
 
 
 def plan_for(
     data,
     seed=2026,
-    poor=None,
-    rich=None,
     validation_fraction=0,
     validation_wells=None,
     validation_folds=None,
@@ -20,12 +18,11 @@ def plan_for(
 ):
     samples = data.annotations
     wells = sorted({data.identity(d, a["well_uid"]) for d, a in samples.values()})
-    protected = resolve_wells(data, [value for value in (poor, rich) if value])
     validation = make_validation(
         data,
         seed,
         validation_fraction,
-        protected,
+        (),
         validation_wells,
         validation_folds,
         validation_fold,
@@ -73,34 +70,10 @@ def plan_for(
                 random.Random(run_seed).sample(occupied, count),
                 run_seed,
             )
-    for name, value in [("poor-poses", poor), ("rich-poses", rich)]:
-        if not value:
-            continue
-        annotated = [w for w in wells if w == value or data.well_names[w] == value]
-        matching = [w for w in annotated if w in occupied]
-        if len(matching) > 1:
-            raise ValueError(
-                f"The {name} well ID {value!r} matches several training grids; use its "
-                f"qualified ID 'manifest-hash-prefix::well-uid' from a saved plan. "
-                f"Candidates: {sorted(matching)}."
-            )
-        if not matching:
-            if annotated:
-                raise ValueError(
-                    f"The {name} well {value!r} resolves to {annotated[0]} but is not a "
-                    "single-occupancy individual with eligible annotations; poor/rich "
-                    "runs need one occupied, fully eligible well."
-                )
-            raise ValueError(
-                f"The {name} well {value!r} has no eligible annotated frames in the "
-                "training grids. Annotate and review it first, or use its qualified "
-                "ID 'manifest-hash-prefix::well-uid' from a saved plan."
-            )
-        run(name, matching, seed)
     return {
         "kind": "flyscope-suite-plan",
         "schema_version": 2 if validation else 1,
-        "protocol": "full-half-10x2-poor-rich-v6",
+        "protocol": "full-half-10x2-v7",
         "seed": seed,
         "dataset_sha256": [d.sha for d in data.datasets],
         "runs": runs,
@@ -111,7 +84,7 @@ def plan_for(
     }
 
 
-def checked_plan(data, path=None, seed=2026, poor=None, rich=None):
+def checked_plan(data, path=None, seed=2026):
     if path is None and len(data.datasets) == 1:
         candidate = data.datasets[0].root / "comparison-plan.json"
         if candidate.is_file():
@@ -141,7 +114,7 @@ def checked_plan(data, path=None, seed=2026, poor=None, rich=None):
         if set(plan.get("dataset_sha256", [])) != {d.sha for d in data.datasets}:
             raise ValueError("Plan is bound to different training manifests.")
     else:
-        plan = plan_for(data, seed, poor, rich)
+        plan = plan_for(data, seed)
     names = set()
     validate_split(data, plan)
     for run in plan["runs"]:

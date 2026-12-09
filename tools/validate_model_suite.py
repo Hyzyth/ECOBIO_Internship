@@ -43,7 +43,7 @@ for original in list(manifest["annotations"]):
     )
     manifest["annotations"].append(a)
 (train / "annotations.json").write_text(json.dumps(manifest))
-plan = plan_for(TrainingData([train]), 2026, "W1", "W2", validation_wells=["W4"])
+plan = plan_for(TrainingData([train]), 2026, validation_wells=["W4"])
 (out / "plan.json").write_text(json.dumps(plan, indent=2))
 main(
     [
@@ -58,8 +58,7 @@ main(
         str(out / "results"),
         "--runs",
         "all-annotated-wells",
-        "poor-poses",
-        "rich-poses",
+        "random-half-1",
         "--pose-model",
         args.pose_model,
         "--epochs",
@@ -108,7 +107,7 @@ for path in manifests:
     ]  # only one validation individual
     assert (path.parent / "recovery-policy-search.json").is_file()
 assert len(selections["all-annotated-wells"]["annotation_ids"]) == 18
-assert len(selections["poor-poses"]["annotation_ids"]) == 6
+assert len(selections["random-half-1"]["annotation_ids"]) == 12
 with (out / "results/training.csv").open() as stream:
     training_rows = list(csv.DictReader(stream))
 epoch_rows = [row for row in training_rows if row["event"] == "epoch"]
@@ -168,7 +167,7 @@ main(
         "--architectures",
         "resnet18",
         "--runs",
-        "poor-poses",
+        "random-half-1",
         "--epochs",
         "1",
         "--batch-size",
@@ -189,10 +188,10 @@ main(
 import torch
 
 cached = torch.load(
-    out / "results/resnet18/poor-poses/model.pt", map_location="cpu", weights_only=True
+    out / "results/resnet18/random-half-1/model.pt", map_location="cpu", weights_only=True
 )
 uncached = torch.load(
-    out / "uncached/resnet18/poor-poses/model.pt", map_location="cpu", weights_only=True
+    out / "uncached/resnet18/random-half-1/model.pt", map_location="cpu", weights_only=True
 )
 assert all(torch.equal(cached[key], uncached[key]) for key in cached)
 # Observe native forward batches, not just the outer extraction batch metadata.
@@ -216,6 +215,6 @@ finally:
     hook.remove()
     worker.close()
 print(
-    "PASS actual ResNet-18/50, SLEAP/RF, temporal CNN and DeepEthogram flow/two-stream/TGM training; live losses/plots, batch overrides, identical cached/uncached weights, full/poor/rich selections, partial labels, independent evaluation and all fifteen checkpoint reloads:",
+    "PASS actual ResNet-18/50, SLEAP/RF, temporal CNN and DeepEthogram flow/two-stream/TGM training; live losses/plots, batch overrides, identical cached/uncached weights, full/half-grid selections, partial labels, independent evaluation and all ten checkpoint reloads:",
     out,
 )

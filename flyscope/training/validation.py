@@ -67,7 +67,7 @@ def make_validation(
             chosen = set().union(*(g for g in groups.values() if g & chosen))
         if chosen & set(protected) - empty:
             raise ValueError(
-                "Validation cannot contain the protected poor/rich training individuals."
+                "Validation cannot contain protected training individuals."
             )
     else:
         candidates = sorted(k for k, group in groups.items() if not group & protected)

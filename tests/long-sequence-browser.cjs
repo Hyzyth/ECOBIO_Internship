@@ -88,8 +88,6 @@ Image.new('RGB',(64,48),(100,110,120)).save(${JSON.stringify(path.join(out, "fra
   assert.ok(dimensions[0] < 25);
   await openOptions(page, "trainingOptions");
   await openOptions(page, "comparisonOptions");
-  await page.locator("#poorWell").fill("W1");
-  await page.locator("#richWell").fill("W2");
   const start = Date.now(),
     download = page.waitForEvent("download");
   await page.locator("#training").click();
@@ -214,8 +212,6 @@ Image.new('RGB',(64,48),(100,110,120)).save(${JSON.stringify(path.join(out, "fra
   });
   await step(page, "export");
   await openOptions(page, "trainingOptions");
-  await page.locator("#poorWell").fill("");
-  await page.locator("#richWell").fill("");
   await page.locator("#training").click();
   await page.waitForFunction(() => !busy);
   assert.ok((await page.locator("#datasetDownloads a").count()) > 1);
@@ -245,7 +241,7 @@ with zipfile.ZipFile(p/'long.zip') as z:
 d=Dataset(p/'dataset','train');assert len(d.images)==5400;assert len(d.annotations)==302400
 assert d.manifest['mode']=='sequence'
 assert len(d.geometry)==324000
-assert len(load_plan(d,p/'dataset/comparison-plan.json')['runs'])==6
+assert len(load_plan(d,p/'dataset/comparison-plan.json')['runs'])==4
 a=d.annotations['f101-well-0'];assert a['boundary_normalized'][0][0]==.2
 assert 'f1-well-57' not in d.annotations
 assert d.annotations['f5400-well-59']['label']=='empty'

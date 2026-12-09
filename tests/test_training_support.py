@@ -147,7 +147,7 @@ class TrainingSupportTests(unittest.TestCase):
             try:
                 progress.batch(
                     architecture="resnet18",
-                    run="poor-poses",
+                    run="all-annotated-wells",
                     phase="appearance",
                     epoch=1,
                     loss=0.9,
@@ -159,7 +159,7 @@ class TrainingSupportTests(unittest.TestCase):
                 )
                 progress.epoch(
                     architecture="resnet18",
-                    run="poor-poses",
+                    run="all-annotated-wells",
                     phase="appearance",
                     epoch=1,
                     loss=0.7,

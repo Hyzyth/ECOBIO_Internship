@@ -154,11 +154,7 @@ class PoseForgeTests(unittest.TestCase):
                     "--architectures",
                     "poseforge-rf",
                     "--runs",
-                    "poor-poses",
-                    "--poor-well",
-                    "W1",
-                    "--rich-well",
-                    "W2",
+                    "all-annotated-wells",
                     "--poseforge-model",
                     str(model_dir),
                     "--cross-validation-folds",
@@ -173,7 +169,7 @@ class PoseForgeTests(unittest.TestCase):
                     str(out),
                 ]
             )
-            checkpoint = out / "poseforge-rf" / "poor-poses" / "fold-0"
+            checkpoint = out / "poseforge-rf" / "all-annotated-wells" / "fold-0"
             meta = json.loads((checkpoint / "model.json").read_text())
             self.assertEqual(meta["architecture"], "poseforge-rf")
             self.assertEqual(

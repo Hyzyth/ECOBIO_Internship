@@ -175,9 +175,7 @@
             <details id="comparisonOptions" data-ccrt>
               <summary>Shared model comparison selections</summary>
               <label>Shared seed<input id="comparisonSeed" type="number" min="0" max="4294967295" step="1" value="2026" /></label>
-              <label>Poor-pose well ID (optional)<input id="poorWell" placeholder="e.g. W3" /></label>
-              <label>Rich-pose well ID (optional)<input id="richWell" placeholder="e.g. W8" /></label>
-              <p class="hint">Every model uses the same saved selections: one full annotated grid (including Empty); one half-grid selection plus 2 × 10 single-individual wells; one poor-pose and one rich-pose well. Up to 6 runs per model. Oversized budgets are skipped. Unannotated wells are never negative targets. Previously saved plans still work in the training tools.</p>
+              <p class="hint">Every model uses the same saved selections: one full annotated grid (including Empty), one half-grid selection and 2 × 10 single-individual wells. Up to 4 runs per model. Oversized budgets are skipped. Unannotated wells are never negative targets. Previously saved plans still work in the training tools.</p>
             </details>
             <div data-ccrt>
               <label><input id="cropDataset" type="checkbox" checked /> Export only the area containing all wells</label>
