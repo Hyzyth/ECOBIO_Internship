@@ -26,15 +26,14 @@ test("exact budget/repetition counts, determinism and whole-well membership are 
     p,
     P.build(m, { seed: 17, poor_well_id: "W1", rich_well_id: "W2" }),
   );
-  assert.equal(p.runs.length, 10);
+  assert.equal(p.runs.length, 8);
   assert.equal(p.runs[0].well_uids.length, 60);
-  for (const [count, repeats] of [
-    [25, 1],
-    [10, 2],
-    [5, 2],
-    [2, 2],
+  for (const [name, count, repeats] of [
+    ["half", 30, 1],
+    ["10", 10, 2],
+    ["5", 5, 2],
   ]) {
-    const runs = p.runs.filter((r) => r.id.startsWith(`random-${count}-`));
+    const runs = p.runs.filter((r) => r.id.startsWith(`random-${name}-`));
     assert.equal(runs.length, repeats);
     for (const r of runs) {
       assert.equal(new Set(r.well_uids).size, count);
@@ -57,8 +56,9 @@ test("partial annotations exclude unlabeled/ineligible wells; oversized budgets 
   const m = manifest(3);
   m.annotations[0].eligible_for_training = false;
   const p = P.build(m);
-  assert.equal(p.skipped.length, 3);
+  assert.equal(p.skipped.length, 2);
   assert.equal(p.runs[0].annotation_ids.length, 8);
+  assert.equal(p.runs[1].id, "random-half-1");
   assert.throws(() => P.build(m, { poor_well_id: "missing" }), /well ID/);
   assert.throws(() => P.build({ ...m, role: "test" }), /Test datasets/);
 });

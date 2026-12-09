@@ -10,7 +10,8 @@ import numpy as np
 
 MASKED = "masked-rgb-square-white-0-1-v1"
 ISOLATED = "masked-fly-contrast-rgb-square-white-0-1-v2"
-PREPROCESSINGS = (MASKED, ISOLATED)
+NORMALIZED = "masked-fly-normalized-white-rgb-v1"
+PREPROCESSINGS = (MASKED, ISOLATED, NORMALIZED)
 
 
 def isolate(crop, mask):
@@ -54,3 +55,72 @@ def isolate(crop, mask):
     result = np.full_like(crop, 255)
     result[keep & interior] = crop[keep & interior]
     return result, "isolated"
+
+
+def normalize_fly(crop, mask):
+    """Deterministic, non-ML normalization toward a legible fly on white.
+
+    Isolate the fly, stretch its contrast/luminosity onto the full range,
+    boost local contrast (CLAHE + unsharp mask) so thin legs pop, then rotate
+    the crop so the body axis is horizontal with the wider abdomen end on the
+    right. Falls back to the isolated crop when no reliable foreground exists.
+    """
+    result, status = isolate(crop, mask)
+    if status != "isolated":
+        return result, status
+    interior = mask > 0
+    gray = cv2.cvtColor(result, cv2.COLOR_BGR2GRAY)
+    fly = interior & (gray < 250)
+    if fly.sum() < 25:
+        return result, "insufficient_foreground"
+    # Contrast/luminosity stretch of the fly onto the full grayscale range;
+    # the white background is left untouched.
+    lo, hi = np.percentile(gray[fly], [2, 98])
+    if hi - lo < 8:
+        return result, "flat_foreground"
+    stretched = np.clip((gray.astype(np.float32) - lo) * 255.0 / (hi - lo), 0, 255)
+    enhanced = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(
+        stretched.astype(np.uint8)
+    ).astype(np.float32)
+    sharpened = cv2.addWeighted(enhanced, 1.6, cv2.GaussianBlur(enhanced, (0, 0), 2.0), -0.6, 0)
+    ratio = np.divide(
+        sharpened,
+        np.maximum(stretched, 1e-3),
+        out=np.ones_like(sharpened),
+        where=stretched > 1e-3,
+    )
+    enhanced_rgb = np.clip(result.astype(np.float32) * ratio[..., None], 0, 255).astype(np.uint8)
+    enhanced_rgb[~fly] = 255
+    # Orientation normalization from the foreground's principal axis. The
+    # 180-degree ambiguity is resolved with the wider (abdomen) half on the
+    # right; this is a geometric heuristic, not an anatomical label.
+    ys, xs = np.nonzero(fly)
+    coords = np.c_[xs, ys].astype(np.float64)
+    center = coords.mean(axis=0)
+    _, _, vt = np.linalg.svd(coords - center, full_matrices=False)
+    axis = vt[0]
+    angle = np.degrees(np.arctan2(axis[1], axis[0]))
+    if angle > 90:
+        angle -= 180
+    if angle < -90:
+        angle += 180
+    height, width = enhanced_rgb.shape[:2]
+    matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1.0)
+    rotated = cv2.warpAffine(
+        enhanced_rgb, matrix, (width, height), borderValue=(255, 255, 255)
+    )
+    rotated_fly = cv2.warpAffine(
+        fly.astype(np.uint8), matrix, (width, height), borderValue=0
+    ) > 0
+    ry, rx = np.nonzero(rotated_fly)
+    if len(rx) >= 25:
+        mid = rx.mean()
+        left_width = float(np.std(rx[rx < mid])) if (rx < mid).any() else 0.0
+        right_width = float(np.std(rx[rx >= mid])) if (rx >= mid).any() else 0.0
+        if left_width > right_width:
+            matrix = cv2.getRotationMatrix2D((width / 2, height / 2), 180, 1.0)
+            rotated = cv2.warpAffine(
+                rotated, matrix, (width, height), borderValue=(255, 255, 255)
+            )
+    rotated[~interior] = 255
+    return rotated, "normalized"

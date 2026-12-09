@@ -28,8 +28,8 @@ from flyscope.training.trainers import train_model
 
 from .data import TrainingData
 from .plans import plan_for, checked_plan
-from flyscope.imaging.foreground import MASKED, ISOLATED
-from .sampling import thin_targets
+from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED
+from .sampling import thin_targets, dense_transition_targets
 from flyscope.evaluation import model_paths, finish_evaluation
 
 
@@ -136,11 +136,28 @@ def main(argv=None):
     compare.add_argument(
         "--architectures",
         nargs="+",
-        choices=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
-        default=["resnet18", "resnet50", "sleap-rf", "deepethogram", "temporal-cnn"],
+        choices=[
+            "resnet18",
+            "resnet50",
+            "sleap-rf",
+            "poseforge-rf",
+            "deepethogram",
+            "temporal-cnn",
+        ],
+        default=[
+            "resnet18",
+            "resnet50",
+            "sleap-rf",
+            "deepethogram",
+            "temporal-cnn",
+        ],
     )
     compare.add_argument("--runs", nargs="+")
     compare.add_argument("--pose-model")
+    compare.add_argument(
+        "--poseforge-model",
+        help="PoseForge model directory containing poseforge.json (production_models from NeLy-EPFL/poseforge); required for poseforge-rf",
+    )
     compare.add_argument("--seed", type=int, default=2026)
     compare.add_argument("--poor-well")
     compare.add_argument("--rich-well")
@@ -188,14 +205,21 @@ def main(argv=None):
     compare.add_argument("--image-size", type=int, default=128)
     compare.add_argument(
         "--foreground",
-        choices=["well", "fly"],
+        choices=["well", "fly", "normalized"],
         default="well",
-        help="Fly uses versioned contrast isolation; train NEW checkpoints and inspect previews first",
+        help="Fly uses versioned contrast isolation; normalized additionally stretches contrast/luminosity, boosts local contrast so legs pop, and rotates the fly horizontal on white; train NEW checkpoints and inspect previews first",
     )
     compare.add_argument(
         "--thin-static",
         action="store_true",
         help="Thin repetitive fitting targets per well; preserve validation and temporal context",
+    )
+    compare.add_argument(
+        "--dense-transitions",
+        type=int,
+        default=0,
+        metavar="RADIUS",
+        help="Keep every frame within +-RADIUS of each well's first Coma->Awake onset and thin the rest chronologically with growing stride (default 0 disables); cannot be combined with --thin-static",
     )
     compare.add_argument(
         "--motion-delta",
@@ -380,6 +404,8 @@ def main(argv=None):
             or args.rf_max_depth < 1
             or not 1 <= args.motion_delta <= 255
             or args.motion_pixels < 1
+            or args.dense_transitions < 0
+            or (args.dense_transitions > 0 and args.thin_static)
             or args.static_keep_every < 1
             or args.transition_radius < 0
             or any(
@@ -397,7 +423,13 @@ def main(argv=None):
                 "A frozen backbone requires ImageNet initialization; do not freeze random features."
             )
         data = TrainingData(args.train, announce)
-        data.preprocessing = ISOLATED if args.foreground == "fly" else MASKED
+        data.preprocessing = (
+            NORMALIZED
+            if args.foreground == "normalized"
+            else ISOLATED
+            if args.foreground == "fly"
+            else MASKED
+        )
         if any(
             kind in args.architectures for kind in ("deepethogram", "temporal-cnn")
         ) and any(
@@ -458,6 +490,10 @@ def main(argv=None):
             raise ValueError(
                 "Train the external SLEAP pose model first, then provide --pose-model."
             )
+        if "poseforge-rf" in args.architectures and not args.poseforge_model:
+            raise ValueError(
+                "Provide --poseforge-model: a directory with poseforge.json pointing at the NeLy-EPFL/poseforge production keypoints3d model (see its Wiki)."
+            )
     else:
         paths = model_paths(args.models)
         data, selected, plan = None, None, None
@@ -491,9 +527,11 @@ def main(argv=None):
 
             def train_selection(runs, fold_label=""):
                 args.training_sampling = {}
-                if args.thin_static:
-                    sampled = [
-                        thin_targets(
+                if args.thin_static or args.dense_transitions > 0:
+                    sampler = (
+                        (lambda run: dense_transition_targets(data, run, args.dense_transitions))
+                        if args.dense_transitions > 0
+                        else lambda run: thin_targets(
                             data,
                             run,
                             args.image_size,
@@ -502,8 +540,8 @@ def main(argv=None):
                             args.static_keep_every,
                             args.transition_radius,
                         )
-                        for run in runs
-                    ]
+                    )
+                    sampled = [sampler(run) for run in runs]
                     args.training_sampling = {
                         run["id"]: report for run, report in sampled
                     }

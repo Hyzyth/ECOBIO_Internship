@@ -65,13 +65,14 @@ class ValidationProtocolTests(unittest.TestCase):
                     {"well_uid": well, "label": label},
                 )
         plan = plan_for(data, poor="W1", rich="W2", validation_fraction=0.2)
-        self.assertEqual(len(plan["runs"]), 10)
+        self.assertEqual(len(plan["runs"]), 8)
         self.assertEqual(len(plan["validation"]["well_uids"]), 12)
         self.assertEqual(len(plan["runs"][0]["well_uids"]), 48)
         self.assertEqual(
             [len(r["well_uids"]) for r in plan["runs"]],
-            [48, 25, 10, 10, 5, 5, 2, 2, 1, 1],
+            [48, 24, 10, 10, 5, 5, 1, 1],
         )
+        self.assertEqual(plan["runs"][1]["id"], "random-half-1")
         for run in plan["runs"]:
             self.assertFalse(
                 set(run["well_uids"]) & set(plan["validation"]["well_uids"])
@@ -277,6 +278,42 @@ class ValidationProtocolTests(unittest.TestCase):
                         str(root / "out"),
                     ]
                 )
+
+    def test_dense_transition_sampling_keeps_the_onset_window_and_thins_far_frames(self):
+        from flyscope.training.sampling import dense_transition_targets
+
+        with tempfile.TemporaryDirectory() as temporary:
+            train, _ = annotated_grid(Path(temporary) / "fixture")
+            data = TrainingData([train])
+            plan = plan_for(data, 2026, "W1", "W2", validation_fraction=0.2)
+            run = plan["runs"][0]
+            thinned, report = dense_transition_targets(data, run, radius=1)
+            self.assertEqual(report["method"], "transition-dense-chronological-v1")
+            self.assertTrue(report["chronological_order"])
+            # Fixture labels: coma on frames 0-1, awake from frame 2 on, so
+            # occupied wells have onset frame 2; radius 1 keeps frames 1-3
+            # plus the ends (0 and 5) and thins frame 4 (distance 2, stride 2).
+            by_well = {}
+            for k in thinned["annotation_ids"]:
+                a = data.annotations[k][1]
+                by_well.setdefault(a["well_uid"], []).append(a["frame_index"])
+            for well, frames in by_well.items():
+                if data.occupied[data.identity(data.annotations[run["annotation_ids"][0]][0], well)]:
+                    self.assertEqual(sorted(frames), [0, 1, 2, 3, 5])
+            self.assertLess(len(thinned["annotation_ids"]), len(run["annotation_ids"]))
+            order = [
+                (
+                    data.annotations[k][0].sha,
+                    data.annotations[k][1]["well_uid"],
+                    data.annotations[k][1]["frame_index"],
+                )
+                for k in thinned["annotation_ids"]
+            ]
+            self.assertEqual(order, sorted(order))
+            self.assertFalse(
+                set(thinned["annotation_ids"])
+                & set(plan["validation"]["annotation_ids"])
+            )
 
     def test_no_validation_requires_an_explicit_opt_out_before_training(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -85,3 +85,63 @@ def thin_targets(
         "context_images_removed": False,
     }
     return {**run, "annotation_ids": selected}, sampling
+
+
+def dense_transition_targets(data, run, radius=30):
+    """Keep every frame within +-radius of each well's first Coma->Awake onset,
+    then thin chronologically with a stride growing with the distance to that
+    onset. The retained list stays in chronological order per well; validation
+    and temporal context are never thinned."""
+    if radius < 1:
+        raise ValueError("The transition-dense radius must be at least one frame.")
+    groups = defaultdict(list)
+    for identity in run["annotation_ids"]:
+        dataset, annotation = data.annotations[identity]
+        groups[(dataset.sha, annotation["well_uid"])].append(identity)
+    retained, onsets = set(), {}
+    for ids in groups.values():
+        ids.sort(key=lambda k: data.annotations[k][1]["frame_index"])
+        labels = [data.annotations[k][1]["label"] for k in ids]
+        frames = [data.annotations[k][1]["frame_index"] for k in ids]
+        onset = None
+        for i in range(1, len(ids)):
+            if labels[i] == "awake" and any(l == "coma" for l in labels[:i]):
+                onset = frames[i]
+                break
+        onsets[ids[0]] = onset
+        for i, identity in enumerate(ids):
+            if i in (0, len(ids) - 1):
+                retained.add(identity)
+                continue
+            if onset is None:
+                retained.add(identity)
+                continue
+            distance = abs(frames[i] - onset)
+            if distance <= radius:
+                retained.add(identity)
+            else:
+                stride = 1 + (distance - radius) // radius
+                if (distance - radius) % stride == 0:
+                    retained.add(identity)
+    ordered = sorted(
+        (k for k in run["annotation_ids"] if k in retained),
+        key=lambda k: (
+            data.annotations[k][0].sha,
+            data.annotations[k][1]["well_uid"],
+            data.annotations[k][1]["frame_index"],
+        ),
+    )
+    sampling = {
+        "method": "transition-dense-chronological-v1",
+        "radius_frames": radius,
+        "original_targets": len(run["annotation_ids"]),
+        "retained_targets": len(ordered),
+        "removed_annotation_ids": [
+            k for k in run["annotation_ids"] if k not in retained
+        ],
+        "first_awake_onsets": {k: v for k, v in onsets.items()},
+        "chronological_order": True,
+        "validation_thinned": False,
+        "context_images_removed": False,
+    }
+    return {**run, "annotation_ids": ordered}, sampling

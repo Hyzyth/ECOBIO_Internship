@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import cv2
 from flyscope.models.keras import crop_well, occupancy_features
-from flyscope.imaging.foreground import MASKED, ISOLATED, PREPROCESSINGS, isolate
+from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, PREPROCESSINGS, isolate
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 CLASSES = ["coma", "awake", "empty"]
@@ -37,7 +37,11 @@ def crop_rgb(image, points, size=128, preprocessing=PREPROCESSING):
         raise ValueError("Unsupported crop preprocessing.")
     crop, mask = crop_well(image, points)
     features, _ = occupancy_features(crop, mask)
-    if preprocessing == ISOLATED:
+    if preprocessing == NORMALIZED:
+        from flyscope.imaging.foreground import normalize_fly
+
+        crop, _ = normalize_fly(crop, mask)
+    elif preprocessing == ISOLATED:
         crop, _ = isolate(crop, mask)
     crop[mask == 0] = 255
     side = max(crop.shape[:2])
@@ -457,10 +461,18 @@ class SuiteModel:
         self.size = self.meta["image_size"]
         self.sessions = OrderedDict()
         self.pose = None
-        if self.kind == "sleap-rf":
-            pose_preprocessing = json.loads(
-                (self.root / "pose/pose.json").read_text()
-            ).get("source_crop_preprocessing")
+        if self.kind in ("sleap-rf", "poseforge-rf"):
+            if self.kind == "sleap-rf":
+                pose_meta = json.loads((self.root / "pose/pose.json").read_text())
+                worker_class, worker_root = PoseWorker, self.root / "pose"
+            else:
+                from flyscope.models.poseforge import PoseForgeWorker
+
+                pose_meta = json.loads(
+                    (self.root / "poseforge/poseforge.json").read_text()
+                )
+                worker_class, worker_root = PoseForgeWorker, self.root / "poseforge"
+            pose_preprocessing = pose_meta.get("source_crop_preprocessing")
             if (
                 pose_preprocessing is not None
                 and pose_preprocessing != self.meta["preprocessing"]
@@ -475,7 +487,7 @@ class SuiteModel:
                 ).items()
                 if name in ("occupancy", "state")
             }
-            self.pose = PoseWorker(self.root / "pose", device=device)
+            self.pose = worker_class(worker_root, device=device)
         else:
             import torch
 
@@ -521,7 +533,7 @@ class SuiteModel:
             images.append(im)
             foreground.append(feature)
         cropped = time.perf_counter()
-        if self.kind == "sleap-rf":
+        if self.kind in ("sleap-rf", "poseforge-rf"):
             poses = self.pose.predict(
                 [pose_input(im) for im in images], [w["id"] for w in wells]
             )

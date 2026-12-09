@@ -47,6 +47,7 @@ def available_models():
         ("deepethogram", "Model C · DeepEthogram", True),
         ("resnet50", "Model D · ResNet-50", False),
         ("temporal-cnn", "Model E · Temporal 3D CNN", True),
+        ("poseforge-rf", "Model F · PoseForge + random forest", False),
     ]:
         if identity not in present:
             models.append(

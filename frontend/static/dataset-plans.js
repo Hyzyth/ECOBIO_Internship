@@ -40,21 +40,25 @@
       });
     runs.push(make("all-annotated-wells", pool, seed));
     const budgets = options.budgets || [
-      { wells: 25, repeats: 1 },
+      { wells: "half", repeats: 1 },
       { wells: 10, repeats: 2 },
       { wells: 5, repeats: 2 },
-      { wells: 2, repeats: 2 },
     ];
     for (const budget of budgets) {
+      const isHalf = budget.wells === "half";
       if (
-        !Number.isInteger(budget.wells) ||
-        budget.wells < 1 ||
+        (!isHalf && (!Number.isInteger(budget.wells) || budget.wells < 1)) ||
         !Number.isInteger(budget.repeats) ||
         budget.repeats < 1 ||
         budget.repeats > 1000
       )
         throw Error("Invalid well budget/repeat count.");
-      if (budget.wells > individuals.length) {
+      const count = isHalf
+          ? Math.max(1, Math.floor(individuals.length / 2))
+          : budget.wells,
+        name = isHalf ? "half" : String(budget.wells),
+        seedOffset = isHalf ? 555557 : Math.imul(budget.wells, 100003);
+      if (count > individuals.length) {
         skipped.push({
           ...budget,
           reason: `Only ${individuals.length} single-individual wells have eligible labels`,
@@ -62,7 +66,7 @@
         continue;
       }
       for (let n = 0; n < budget.repeats; n++) {
-        const runSeed = (seed + Math.imul(budget.wells, 100003) + n) >>> 0,
+        const runSeed = (seed + seedOffset + n) >>> 0,
           rand = random(runSeed),
           wells = [...individuals];
         for (let i = wells.length - 1; i > 0; i--) {
@@ -70,11 +74,7 @@
           [wells[i], wells[j]] = [wells[j], wells[i]];
         }
         runs.push(
-          make(
-            `random-${budget.wells}-${n + 1}`,
-            wells.slice(0, budget.wells),
-            runSeed,
-          ),
+          make(`random-${name}-${n + 1}`, wells.slice(0, count), runSeed),
         );
       }
     }
@@ -99,7 +99,7 @@
       seed,
       experiment_id: manifest.experiment_id,
       selection_unit: "well",
-      protocol: "full-grid-plus-25x1-10x2-5x2-2x2-poor-rich-v4",
+      protocol: "full-grid-plus-half-10x2-5x2-poor-rich-v5",
       eligible_individual_count: individuals.length,
       eligible_well_count: pool.length,
       detected_well_count: manifest.coverage?.detected_wells ?? pool.length,
