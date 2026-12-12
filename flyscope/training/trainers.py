@@ -58,7 +58,7 @@ def train_model(kind, data, run, out, args):
                 "resnet18": "resnet_batch_size",
                 "resnet50": "resnet_batch_size",
                 "sleap-rf": "pose_batch_size",
-                "poseforge-rf": "pose_batch_size",
+                "dinov2-rf": "pose_batch_size",
                 "deepethogram": "temporal_batch_size",
                 "temporal-cnn": "temporal_batch_size",
             }[kind],
@@ -109,7 +109,7 @@ def train_model(kind, data, run, out, args):
         if kind == "deepethogram"
         else None
     )
-    if kind in ("sleap-rf", "poseforge-rf"):
+    if kind in ("sleap-rf", "dinov2-rf"):
         from sklearn.ensemble import RandomForestClassifier
 
         if kind == "sleap-rf":
@@ -126,16 +126,25 @@ def train_model(kind, data, run, out, args):
                     "The CCRT pose parent was trained with different crop preprocessing. Fine-tune anatomy on matching pose inputs before fitting the forests."
                 )
             worker = PoseWorker(pose_source, device=args.device)
-        else:
-            pose_source = Path(args.poseforge_model).resolve()
-            from flyscope.models.poseforge import PoseForgeWorker, read_model
 
-            pose_preprocessing = read_model(pose_source).get("source_crop_preprocessing")
-            if pose_preprocessing is not None and pose_preprocessing != data.preprocessing:
-                raise ValueError(
-                    "The PoseForge model expects a different crop preprocessing. Use --foreground matching its source_crop_preprocessing."
+            def extract_features(crops, images, batch):
+                poses = worker.predict(images, batch, batch_size=batch_size)
+                return (
+                    [pose_features(p, c[1]) for p, c in zip(poses, crops)],
+                    [usable_pose(p) for p in poses],
                 )
-            worker = PoseForgeWorker(pose_source, device=args.device)
+        else:
+            from flyscope.models.dinov2 import DinoV2Worker
+
+            worker = DinoV2Worker(
+                backbone=getattr(args, "dinov2_backbone", "dinov2_vits14_reg"),
+                device=args.device,
+                weights_path=getattr(args, "dinov2_weights", None),
+            )
+
+            def extract_features(crops, images, batch):
+                return worker.extract(images, batch_size=batch_size), [True] * len(batch)
+
         features = []
         pose_eligible = []
         extraction_ids = ids + validation_ids
@@ -147,7 +156,11 @@ def train_model(kind, data, run, out, args):
 
             def prepare_pose(batch):
                 crops = [data.sample(k, args.image_size) for k in batch]
-                return crops, [pose_input(c[0]) for c in crops]
+                return crops, (
+                    [c[0] for c in crops]
+                    if kind == "dinov2-rf"
+                    else [pose_input(c[0]) for c in crops]
+                )
 
             progress.emit(
                 "phase_start",
@@ -160,9 +173,9 @@ def train_model(kind, data, run, out, args):
             for batch, (crops, images) in prefetched(
                 batches, prepare_pose, args.prefetch_batches
             ):
-                poses = worker.predict(images, batch, batch_size=batch_size)
-                features.extend(pose_features(p, c[1]) for p, c in zip(poses, crops))
-                pose_eligible.extend(usable_pose(p) for p in poses)
+                batch_features, batch_eligible = extract_features(crops, images, batch)
+                features.extend(batch_features)
+                pose_eligible.extend(batch_eligible)
                 completed += len(batch)
                 progress.emit(
                     "pose_features",
@@ -214,7 +227,11 @@ def train_model(kind, data, run, out, args):
         payload = {
             "state": forest_export(forest) if state_indices else None,
             "occupancy": forest_export(occupancy),
-            "state_features": "normalized keypoint distances, visibility and confidence only",
+            "state_features": (
+                "normalized keypoint distances, visibility and confidence only"
+                if kind == "sleap-rf"
+                else "frozen DINOv2 CLS token + mean patch token"
+            ),
             "occupancy_features": "relative foreground components only",
         }
 
@@ -837,22 +854,22 @@ def train_model(kind, data, run, out, args):
     (out / "recovery-policy-search.json").write_text(
         json.dumps({"policy": policy, "candidates": candidates}, indent=2)
     )
-    if kind in ("sleap-rf", "poseforge-rf"):
+    if kind in ("sleap-rf", "dinov2-rf"):
         (out / "forest.json").write_text(json.dumps(payload))
         if kind == "sleap-rf":
             (out / "pose").mkdir()
             for name in ("pose.pt", "pose.json"):
                 shutil.copy2(pose_source / name, out / "pose" / name)
         else:
-            # The PoseForge checkpoint can be large; keep its verified
-            # reference (with recorded SHA-256) instead of a copy, and point
-            # back at the original model directory for the upstream files.
-            (out / "poseforge").mkdir()
-            descriptor = json.loads((pose_source / "poseforge.json").read_text())
-            descriptor["model_root"] = str(pose_source)
-            (out / "poseforge" / "poseforge.json").write_text(
-                json.dumps(descriptor, indent=2)
+            # The DINOv2 weights (~90 MB) are referenced, not copied: the
+            # descriptor records backbone, weights URL and SHA-256.
+            from flyscope.models.dinov2 import descriptor as dinov2_descriptor
+
+            dinov2_meta = dinov2_descriptor(
+                getattr(args, "dinov2_backbone", "dinov2_vits14_reg"),
+                getattr(args, "dinov2_weights", None),
             )
+            (out / "dinov2.json").write_text(json.dumps(dinov2_meta, indent=2))
     else:
         torch.save(payload, out / "model.pt")
     artifacts = {
@@ -869,9 +886,7 @@ def train_model(kind, data, run, out, args):
         "requires_sequence": kind in ("deepethogram", "temporal-cnn"),
         "preprocessing": data.preprocessing,
         "classes": CLASSES,
-        "pose_preprocessing": (
-            POSE_PREPROCESSING if kind in ("sleap-rf", "poseforge-rf") else None
-        ),
+        "pose_preprocessing": POSE_PREPROCESSING if kind == "sleap-rf" else None,
         "selection": run,
         "class_support": dict(Counter(CLASSES[i] for i in labels)),
         "training_dataset_sha256": [d.sha for d in data.datasets],
@@ -883,18 +898,23 @@ def train_model(kind, data, run, out, args):
         "initialization": (
             "fixed external SLEAP pose model"
             if kind == "sleap-rf"
-            else "fixed external PoseForge pose model"
-            if kind == "poseforge-rf"
+            else "fixed frozen DINOv2 backbone (torch.hub) + random forests"
+            if kind == "dinov2-rf"
             else "scratch"
             if kind == "temporal-cnn"
             else args.initialization
         ),
-        "backbone_mode": args.backbone if kind not in ("sleap-rf", "poseforge-rf") else None,
+        "backbone_mode": args.backbone if kind not in ("sleap-rf", "dinov2-rf") else None,
+        "dinov2_backbone": (
+            getattr(args, "dinov2_backbone", "dinov2_vits14_reg")
+            if kind == "dinov2-rf"
+            else None
+        ),
         "pose_parent_sha256": (
             digest(pose_source / "pose.pt")
             if kind == "sleap-rf" and pose_source
-            else digest(pose_source / "poseforge.json")
-            if pose_source
+            else digest(out / "dinov2.json")
+            if kind == "dinov2-rf"
             else None
         ),
         "recovery_policy": policy,
@@ -977,7 +997,7 @@ def train_model(kind, data, run, out, args):
         from flyscope.models.upstream import WHEEL_SHA256
 
         meta["upstream_architectures_sha256"] = WHEEL_SHA256
-    if kind in ("sleap-rf", "poseforge-rf"):
+    if kind == "sleap-rf":
         meta["pose_quality_policy"] = dict(POSE_QUALITY_POLICY)
     meta["version"] = model_version(meta)
     (out / "model.json").write_text(json.dumps(meta, indent=2))
