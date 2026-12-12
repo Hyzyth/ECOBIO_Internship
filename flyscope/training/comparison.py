@@ -138,7 +138,7 @@ def main(argv=None):
             "resnet18",
             "resnet50",
             "sleap-rf",
-            "poseforge-rf",
+            "dinov2-rf",
             "deepethogram",
             "temporal-cnn",
         ],
@@ -153,8 +153,19 @@ def main(argv=None):
     compare.add_argument("--runs", nargs="+")
     compare.add_argument("--pose-model")
     compare.add_argument(
-        "--poseforge-model",
-        help="PoseForge model directory containing poseforge.json (production_models from NeLy-EPFL/poseforge); required for poseforge-rf",
+        "--dinov2-backbone",
+        default="dinov2_vits14_reg",
+        choices=[
+            "dinov2_vits14",
+            "dinov2_vits14_reg",
+            "dinov2_vitb14",
+            "dinov2_vitb14_reg",
+        ],
+        help="Frozen DINOv2 backbone for dinov2-rf; weights load via torch.hub or FLYSCOPE_DINOV2_DIR",
+    )
+    compare.add_argument(
+        "--dinov2-weights",
+        help="Optional local DINOv2 weights file for fully offline dinov2-rf (SHA-256 recorded in the checkpoint)",
     )
     compare.add_argument("--seed", type=int, default=2026)
     compare.add_argument(
@@ -468,10 +479,10 @@ def main(argv=None):
             raise ValueError(
                 "Train the external SLEAP pose model first, then provide --pose-model."
             )
-        if "poseforge-rf" in args.architectures and not args.poseforge_model:
-            raise ValueError(
-                "Provide --poseforge-model: a directory with poseforge.json pointing at the NeLy-EPFL/poseforge production keypoints3d model (see its Wiki)."
-            )
+        if "dinov2-rf" in args.architectures and args.dinov2_weights and not Path(
+            args.dinov2_weights
+        ).is_file():
+            raise ValueError("--dinov2-weights does not point at an existing file.")
     else:
         paths = model_paths(args.models)
         data, selected, plan = None, None, None
