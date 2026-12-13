@@ -213,8 +213,8 @@ def main(argv=None):
     compare.add_argument(
         "--foreground",
         choices=["well", "fly", "normalized"],
-        default="well",
-        help="Fly uses versioned contrast isolation; normalized additionally stretches contrast/luminosity, boosts local contrast so legs pop, and rotates the fly horizontal on white; train NEW checkpoints and inspect previews first",
+        default="normalized",
+        help="Default normalized: fly isolated on white with stretched contrast/luminosity, CLAHE + unsharp so legs pop, rotated horizontal; use well/fly for controlled ablations against older checkpoints",
     )
     compare.add_argument(
         "--thin-static",

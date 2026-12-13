@@ -55,7 +55,7 @@ def prepare(
     skeleton=None,
     wells=None,
     articulated=False,
-    foreground="well",
+    foreground="normalized",
 ):
     from flyscope.models.runtime import crop_rgb, pose_input, POSE_PREPROCESSING
 
