@@ -1,0 +1,344 @@
+"""Visualize what a trained suite model learned, per architecture kind.
+
+- CNN models (resnet18/resnet50, temporal-cnn, deepethogram): Grad-CAM-style
+  class activation map from the last convolutional layer, overlaid on the model
+  input (temporal models: CAM averaged over the window, shown on the last
+  frame; deepethogram: appearance-stream CAM).
+- sleap-rf: predicted pose overlaid on the crop + permutation importance of the
+  keypoint-distance features (which anatomical distances drive the state forest).
+- dinov2-rf: per-patch permutation importance rendered as a heatmap over the
+  DINOv2 patch grid (which image regions drive the state forest).
+
+Deterministic given the checkpoint and inputs. Writes a PNG report and a JSON
+summary next to it.
+"""
+
+import argparse
+import itertools
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+def last_conv_module(network):
+    import torch
+
+    convs = [
+        m for m in network.modules() if isinstance(m, (torch.nn.Conv2d, torch.nn.Conv3d))
+    ]
+    return convs[-1] if convs else None
+
+
+def grad_cam(network, inputs, target, device):
+    """Class activation map from the last conv layer. inputs: batch tensor."""
+    import torch
+
+    layer = last_conv_module(network)
+    if layer is None:
+        return None, None
+    acts, grads = [], []
+    h1 = layer.register_forward_hook(lambda m, i, o: acts.append(o))
+    h2 = layer.register_full_backward_hook(lambda m, gi, go: grads.append(go[0]))
+    try:
+        network.zero_grad()
+        out = network(inputs)
+        out[0, target].backward()
+    finally:
+        h1.remove()
+        h2.remove()
+    a, g = acts[0], grads[0]
+    if g.dim() == 5:  # Conv3d: average the CAM over time
+        g, a = g.mean(dim=2), a.mean(dim=2)
+    weights = g.mean(dim=(2, 3), keepdim=True)
+    cam = torch.relu((weights * a).sum(dim=1))[0]
+    cam = cam - cam.min()
+    cam = cam / (cam.max() + 1e-9)
+    return cam.detach().cpu().numpy(), out.detach()
+
+
+def overlay_cam(rgb, cam):
+    heat = cv2.applyColorMap((cam * 255).astype(np.uint8), cv2.COLORMAP_JET)
+    heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    over = 0.55 * heat + 0.45 * rgb.astype(np.float32) / 255
+    return (np.clip(over, 0, 1) * 255).astype(np.uint8)
+
+
+def permutation_importance(forest, features, labels, top_k):
+    """Mean drop in target-class probability when each feature is permuted.
+
+    forest: compiled forest dict; features: (N, F); labels: int class index per
+    sample, or None to use the model's own prediction as the target.
+    """
+    from flyscope.models.runtime import forest_probabilities
+
+    base = forest_probabilities(forest, features)
+    targets = np.asarray(labels) if labels is not None else base.argmax(axis=1)
+    base_score = float(base[np.arange(len(base)), targets].mean())
+    rng = np.random.default_rng(2026)
+    scores = {}
+    for j in range(features.shape[1]):
+        permuted = features.copy()
+        permuted[:, j] = rng.permutation(permuted[:, j])
+        scores[j] = base_score - float(
+            forest_probabilities(forest, permuted)[np.arange(len(base)), targets].mean()
+        )
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+    return ranked, base_score
+
+
+def patch_importance(forest, cls, patches, labels, top_k):
+    """Per-patch permutation importance for token features (N, P, D patches)."""
+    from flyscope.models.runtime import forest_probabilities
+
+    features = np.concatenate([cls, patches.mean(axis=1)], axis=1)
+    base = forest_probabilities(forest, features)
+    targets = np.asarray(labels) if labels is not None else base.argmax(axis=1)
+    base_score = float(base[np.arange(len(base)), targets].mean())
+    rng = np.random.default_rng(2026)
+    n, p, _ = patches.shape
+    grid = np.zeros(p)
+    for i in range(p):
+        permuted = patches.copy()
+        permuted[:, i, :] = patches[rng.permutation(n), i, :]
+        score = forest_probabilities(
+            forest, np.concatenate([cls, permuted.mean(axis=1)], axis=1)
+        )[np.arange(n), targets].mean()
+        grid[i] = base_score - float(score)
+    side = int(np.sqrt(p))
+    ranked = sorted(
+        ((r * side + c, float(grid[r * side + c])) for r in range(side) for c in range(side)),
+        key=lambda kv: kv[1],
+        reverse=True,
+    )[:top_k]
+    return grid.reshape(side, side), ranked, base_score
+
+
+def pose_feature_names(nodes):
+    names = ["visible_fraction", "mean_score"]
+    for a, b in itertools.combinations(range(len(nodes)), 2):
+        names.append(f"dist_{nodes[a]}<->{nodes[b]}")
+    return names
+
+
+def save_report(path, panels, title, summary):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(panels), figsize=(4 * len(panels), 4))
+    if len(panels) == 1:
+        axes = [axes]
+    for ax, (name, content, kind) in zip(axes, panels):
+        if kind == "bar":
+            labels, values = zip(*content)
+            ax.barh(range(len(labels)), values)
+            ax.set_yticks(range(len(labels)))
+            ax.set_yticklabels(labels, fontsize=6)
+            ax.invert_yaxis()
+        else:
+            ax.imshow(content)
+        ax.set_title(name, fontsize=9)
+        ax.axis("off")
+    fig.suptitle(title, fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+    Path(str(path).rsplit(".", 1)[0] + ".json").write_text(json.dumps(summary, indent=2))
+
+
+def build_window_clip(data, annotation_id, size, window):
+    """Causal window for a temporal model, padded with the first available frame."""
+    _, annotation = data.annotations[annotation_id]
+    well = annotation["well_uid"]
+    frame = annotation["frame_index"]
+    images = []
+    for f in range(max(0, frame - window + 1), frame + 1):
+        candidate = f"f{f + 1}-{well}"
+        images.append(data.sample(candidate, size)[0] if candidate in data.annotations else None)
+    if images[-1] is None:
+        raise ValueError("Annotation frame not found in the dataset.")
+    first = next(im for im in images if im is not None)
+    images = [first if im is None else im for im in images]
+    return [images[0]] * (window - len(images)) + images
+
+
+def explain(model_dir, image=None, well_points=None, dataset=None, annotation=None,
+            max_samples=48, top_k=12, output="model-explanation.png"):
+    """Produce the explanation report. Returns the JSON summary dict."""
+    import torch
+
+    from flyscope.models.runtime import (
+        CLASSES,
+        SuiteModel,
+        crop_rgb,
+        forest_probabilities,
+        normalize,
+        pose_features,
+        pose_input,
+        tensor,
+    )
+
+    model = SuiteModel(Path(model_dir) / "model.json", device="cpu")
+    kind, size = model.kind, model.size
+    device = torch.device("cpu")
+    summary = {
+        "architecture": kind,
+        "image_size": size,
+        "preprocessing": model.meta["preprocessing"],
+    }
+    try:
+        if kind in ("resnet18", "resnet50", "sleap-rf", "dinov2-rf"):
+            if image is None or well_points is None:
+                raise ValueError("Image models need --image and --well.")
+            raw = cv2.imdecode(np.frombuffer(Path(image).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+            if raw is None:
+                raise ValueError("Unreadable --image.")
+            crop, _ = crop_rgb(raw, well_points, size, model.meta["preprocessing"])
+            images = [crop]
+        else:
+            if dataset is None or annotation is None:
+                raise ValueError("Temporal models need --dataset and --annotation.")
+            from flyscope.training.data import TrainingData
+
+            data = TrainingData([dataset])
+            images = build_window_clip(data, annotation, size, model.meta["window"])
+
+        if kind in ("resnet18", "resnet50"):
+            x = normalize(tensor(images, device))
+            with torch.inference_mode():
+                probs = model.network(x).softmax(1)[0].cpu().numpy()
+            target = int(probs.argmax())
+            cam, _ = grad_cam(model.network, x, target, device)
+            summary["prediction"] = CLASSES[target]
+            summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
+            panels = [("model input", images[0], "image")]
+            if cam is not None:
+                panels.append(("grad-cam (predicted class)", overlay_cam(images[0], cv2.resize(cam, (size, size))), "image"))
+                summary["grad_cam_max"] = float(cam.max())
+            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+        elif kind == "temporal-cnn":
+            window = model.meta["window"]
+            x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
+            with torch.inference_mode():
+                probs = model.network(x).softmax(1)[0].cpu().numpy()
+            target = int(probs.argmax())
+            cam, _ = grad_cam(model.network, x, target, device)
+            summary["prediction"] = CLASSES[target]
+            summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
+            panels = [("last frame of window", images[-1], "image")]
+            if cam is not None:
+                panels.append(("grad-cam over window", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+        elif kind == "deepethogram":
+            window = model.meta["window"]
+            x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
+            with torch.inference_mode():
+                current, fusion_logits = model.network.features(x)
+                logits = (
+                    fusion_logits
+                    if model.meta.get("deepethogram_variant") == "two-stream"
+                    else model.network.temporal(current)[:, :, -1]
+                )
+                probs = logits.softmax(1)[0].cpu().numpy()
+            target = int(probs.argmax())
+            cam, _ = grad_cam(model.network.appearance, normalize(tensor([images[-1]], device)), target, device)
+            summary["prediction"] = CLASSES[target]
+            summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
+            panels = [("last frame of window", images[-1], "image")]
+            if cam is not None:
+                panels.append(("appearance grad-cam", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+        elif kind == "sleap-rf":
+            poses = model.pose.predict([pose_input(im) for im in images], ["well-0"])
+            pose = poses[0]
+            overlay = images[0].copy()
+            for p in pose["points"]:
+                if p["visible"]:
+                    cv2.circle(overlay, (int(p["x"] * size), int(p["y"] * size)), 2, (255, 0, 0), -1)
+            panels = [("model input", images[0], "image"), ("predicted pose", overlay, "image")]
+            summary["pose_nodes"] = pose["nodes"]
+            if dataset is not None:
+                from flyscope.training.data import TrainingData
+
+                data = TrainingData([dataset])
+                ids = sorted(data.annotations)[:max_samples]
+                crops = [data.sample(k, size) for k in ids]
+                pose_list = model.pose.predict([pose_input(c[0]) for c in crops], ids)
+                matrix = np.stack([pose_features(p, c[1]) for p, c in zip(pose_list, crops)])
+                names = pose_feature_names(pose["nodes"])
+                ranked, base_score = permutation_importance(model.forest["state"], matrix, None, top_k)
+                ranked = [(names[j], v) for j, v in ranked]
+                summary["top_features"] = ranked
+                summary["importance_base_score"] = base_score
+                panels.append(("top state-forest features", ranked, "bar"))
+        elif kind == "dinov2-rf":
+            feats = model.features.extract(images)
+            state = forest_probabilities(model.forest["state"], feats)[0]
+            summary["state_probabilities"] = dict(zip(CLASSES, map(float, state)))
+            panels = [("model input", images[0], "image")]
+            if dataset is not None:
+                from flyscope.training.data import TrainingData
+
+                data = TrainingData([dataset])
+                ids = sorted(data.annotations)[:max_samples]
+                crops = [data.sample(k, size)[0] for k in ids]
+                cls, patches = model.features.extract_tokens(crops)
+                grid, ranked, base_score = patch_importance(model.forest["state"], cls, patches, None, top_k)
+                summary["patch_grid"] = grid.tolist()
+                summary["top_patches"] = [(int(i), v) for i, v in ranked]
+                summary["importance_base_score"] = base_score
+                heat = cv2.applyColorMap(
+                    ((grid / (grid.max() + 1e-9)) * 255).astype(np.uint8), cv2.COLORMAP_JET
+                )
+                heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB)
+                heat = cv2.resize(heat, (size, size), interpolation=cv2.INTER_NEAREST)
+                over = 0.55 * heat.astype(np.float32) / 255 + 0.45 * images[0].astype(np.float32) / 255
+                panels.append(("patch importance heatmap", (np.clip(over, 0, 1) * 255).astype(np.uint8), "image"))
+                panels.append(("top patches", [(f"patch {i}", v) for i, v in ranked], "bar"))
+        else:
+            raise ValueError(f"No visualization available for architecture {kind!r}.")
+
+        save_report(output, panels, f"{kind} — what the model looks at", summary)
+        return summary
+    finally:
+        model.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Visualize what a trained FlyScope model learned: Grad-CAM for CNN models, pose overlay + feature importance for sleap-rf, patch heatmap for dinov2-rf."
+    )
+    parser.add_argument("--model", required=True, help="Checkpoint directory containing model.json")
+    parser.add_argument("--image", help="Full-grid image (single-image models)")
+    parser.add_argument(
+        "--well",
+        help="Well polygon as JSON points, e.g. '[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]]'",
+    )
+    parser.add_argument(
+        "--dataset",
+        help="Dataset directory (required for temporal models; enables forest importance over many samples)",
+    )
+    parser.add_argument("--annotation", help="Annotation id like f12-well-3 (temporal models)")
+    parser.add_argument("--max-samples", type=int, default=48)
+    parser.add_argument("--top-k", type=int, default=12)
+    parser.add_argument("--output", default="model-explanation.png")
+    args = parser.parse_args(argv)
+    summary = explain(
+        args.model,
+        image=args.image,
+        well_points=json.loads(args.well) if args.well else None,
+        dataset=args.dataset,
+        annotation=args.annotation,
+        max_samples=args.max_samples,
+        top_k=args.top_k,
+        output=args.output,
+    )
+    print(json.dumps({k: v for k, v in summary.items() if k != "patch_grid"}, indent=2)[:2000])
+    return summary
+
+
+if __name__ == "__main__":
+    main()

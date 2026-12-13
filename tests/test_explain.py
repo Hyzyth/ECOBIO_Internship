@@ -1,0 +1,105 @@
+"""Model-explanation visualizations: Grad-CAM for CNNs, patch heatmap for dinov2-rf."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+import torch
+
+import flyscope.models.dinov2 as dinov2
+from flyscope.models.explain import explain
+
+
+class TinyBackbone(torch.nn.Module):
+    def __init__(self, dim=384):
+        super().__init__()
+        self.proj = torch.nn.Conv2d(3, dim, kernel_size=14, stride=14)
+
+    def forward_features(self, x):
+        tokens = self.proj(x).flatten(2).transpose(1, 2)
+        return {"x_norm_clstoken": tokens.mean(dim=1), "x_norm_patchtokens": tokens}
+
+
+def train(kind, root, extra=()):
+    from tests.test_validation_protocol import annotated_grid
+    from flyscope.training.comparison import main
+
+    train_ds, test_ds = annotated_grid(root / "fixture")
+    out = root / "results"
+    main(
+        [
+            "compare",
+            "--train",
+            str(train_ds),
+            "--test",
+            str(test_ds),
+            "--architectures",
+            kind,
+            "--runs",
+            "all-annotated-wells",
+            "--cross-validation-folds",
+            "2",
+            "--epochs",
+            "1",
+            "--batch-size",
+            "4",
+            "--device",
+            "cpu",
+            "--output",
+            str(out),
+            *extra,
+        ]
+    )
+    return train_ds, out / kind / "all-annotated-wells" / "fold-0"
+
+
+FULL_IMAGE_WELL = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+
+
+class ExplainTests(unittest.TestCase):
+    def test_resnet_grad_cam_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train_ds, checkpoint = train("resnet18", root)
+            image = str(train_ds / "images" / "f1.png")
+            if not Path(image).is_file():
+                image = str(next((train_ds / "images").iterdir()))
+            out = root / "explanation.png"
+            summary = explain(
+                checkpoint, image=image, well_points=FULL_IMAGE_WELL, output=str(out)
+            )
+            self.assertIn(summary["prediction"], ("coma", "awake", "empty"))
+            self.assertIn("grad_cam_max", summary)
+            self.assertGreater(summary["grad_cam_max"], 0)
+            self.assertTrue(out.is_file() and out.stat().st_size > 5000)
+            self.assertTrue(Path(str(out).rsplit(".", 1)[0] + ".json").is_file())
+
+    def test_dinov2_patch_heatmap_report(self):
+        original = dinov2.build_backbone
+        dinov2.build_backbone = lambda name="dinov2_vits14_reg", device="cpu", weights_path=None: TinyBackbone(
+            dinov2.BACKBONES[name]["dim"]
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                train_ds, checkpoint = train("dinov2-rf", root)
+                image = str(next((train_ds / "images").iterdir()))
+                out = root / "explanation.png"
+                summary = explain(
+                    checkpoint,
+                    image=image,
+                    well_points=FULL_IMAGE_WELL,
+                    dataset=str(train_ds),
+                    output=str(out),
+                )
+                self.assertEqual(np.array(summary["patch_grid"]).shape, (16, 16))
+                self.assertTrue(summary["top_patches"])
+                self.assertTrue(out.is_file())
+        finally:
+            dinov2.build_backbone = original
+
+
+if __name__ == "__main__":
+    unittest.main()

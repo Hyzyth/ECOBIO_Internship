@@ -245,7 +245,7 @@ Approaches are `resnet18` (appearance), `resnet50` (deeper appearance ResNet), `
 
 Start with three selections: **15 training runs** across the five approaches. The full new protocol has **30 runs** (6 selections × 5 approaches). Inspect the saved plan and printed `suite_start.training_runs` before a long job.
 
-**Model F · PoseForge + random forest** (`poseforge-rf`) is opt-in because it needs the external [NeLy-EPFL/poseforge](https://github.com/NeLy-EPFL/poseforge) package (simulation-based, zero-label Drosophila pose estimation; install it and its `production_models/keypoints3d` checkpoints following its Wiki — it is not in `requirements.txt`). Create a model directory with a `poseforge.json` pointing at the production `architecture_config` and `checkpoint` (record their SHA-256), then add `--architectures poseforge-rf --poseforge-model /path/to/that/dir`. PoseForge's 2D keypoints + confidences feed the same normalized pose features and occupancy/state forests as Model B; the checkpoint keeps a verified reference (`poseforge/poseforge.json` with `model_root`) instead of copying the large upstream weights. Its production model expects aligned single-fly frames at its working size (256×256), so inputs go through the same foreground-centering as Model B.
+**Model F · DINOv2 + random forest** (`dinov2-rf`) uses Meta's self-supervised [DINOv2](https://github.com/facebookresearch/dinov2) as a **frozen feature extractor** — no training, no new packages (it loads through `torch.hub`, which needs only the already-required PyTorch, so it avoids the dependency conflicts PoseForge brought in). DINOv2 features are robust to domain shift and low resolution, which suits pixelated well crops with many poses. Add `--architectures dinov2-rf` and optionally `--dinov2-backbone dinov2_vits14_reg` (default; also `dinov2_vits14`, `dinov2_vitb14[_reg]`). Weights download once from Meta's pinned URLs; for offline or pinned use set `FLYSCOPE_DINOV2_DIR` to a local dinov2 checkout and/or pass `--dinov2-weights /path/to.pth` (its SHA-256 is recorded in the checkpoint). Each crop's CLS token + mean patch token feed the same occupancy/state forests as Model B; checkpoints store a `dinov2.json` descriptor instead of copying the ~90 MB weights. The app's input preview has a **Processing stages** mode showing well crop → isolated fly → normalized fly → final model input side by side.
 
 ```bash
 python tools/model_suite.py compare \
@@ -271,7 +271,7 @@ python tools/model_suite.py compare \
   --device cuda --output "$DATA_DIR/comparison-full"
 ```
 
-This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 resnet50 sleap-rf` for independent images, or choose any one approach. `resnet50` shares `--resnet-batch-size`; `temporal-cnn` shares `--temporal-batch-size` and, like `deepethogram`, requires ordered sequences. Model B needs `--pose-model`; `poseforge-rf` needs `--poseforge-model` (see above). All other approaches train from the crops directly.
+This expands the selections, not the training duration per selection. The epoch values are examples, not established convergence settings. Choose epochs and batch sizes on training/validation data, then keep them fixed across the matched runs. Changing batch size changes optimization, so use the same chosen overrides for both pilot and full comparisons when comparing their scores. Use the validation plan from step 6. Old plans without validation are rejected by default. `--allow-no-validation` is an explicit legacy/software-smoke opt-out, with no independent checkpoint selection; it is unsuitable for a reported training comparison. Use `--architectures resnet18 resnet50 sleap-rf` for independent images, or choose any one approach. `resnet50` shares `--resnet-batch-size`; `temporal-cnn` shares `--temporal-batch-size` and, like `deepethogram`, requires ordered sequences. Model B needs `--pose-model`; `dinov2-rf` needs nothing extra (weights via torch.hub; see above). All other approaches train from the crops directly.
 
 ### Live progress, loss logs and GPU throughput
 
@@ -343,7 +343,18 @@ python tools/model_suite.py evaluate --models "$DATA_DIR/comparison-pilot" \
 
 Only list existing test directories. Experiment IDs/image hashes prevent train/test overlap. Renaming the same physical grid does not make it independent. Fully/partly annotated test grids are accepted: all available wells receive predictions; only eligible human targets are scored. Missing truth is never a negative recovery.
 
-Open `comparison.html` for the sortable comparison. `summary.csv`/`summary.json` identify architecture, selection, immutable version and test grid. Per-grid JSON contains raw/decision confusion matrices, class precision/recall/F1/support, accuracy, coverage/accuracy when decided, false-Awake counts, species strata, calibration/Brier/ECE, defined ROC-AUC/AP and recovery frame errors/censoring. CCRT seconds require known timing. Uncertain/censored truth does not become an exact event error. Results remain separate per held-out grid so grid-to-grid variation stays visible.
+Open `comparison.html` for the sortable comparison. `summary.csv`/`summary.json` identify architecture, selection, immutable version and test grid.
+
+### See what a model learned
+
+```bash
+python tools/visualize_model.py --model "$DATA_DIR/comparison-full/resnet18/all-annotated-wells" \
+  --image "$DATA_DIR/test-grid-1/images/frame-000075.png" \
+  --well '[[0.13,0.07],[0.14,0.10],[0.12,0.13],[0.11,0.10]]' \
+  --output "$DATA_DIR/resnet18-explanation.png"
+```
+
+`visualize_model.py` writes a PNG report plus a JSON summary per checkpoint, with panels chosen by architecture: **Grad-CAM** class-activation overlay on the model input for the CNN models (`resnet18`/`resnet50`, and `temporal-cnn`/`deepethogram` with `--dataset DIR --annotation f12-well-3`, CAM averaged over the window / appearance stream, shown on the last frame); for **`sleap-rf`** the predicted pose overlaid on the crop plus a bar chart of the top keypoint-distance features by permutation importance (computed over up to `--max-samples` dataset annotations when `--dataset` is given); for **`dinov2-rf`** a heatmap over the 16×16 DINOv2 patch grid showing which image regions drive the state forest. The class-probability bar is always included. These are explanations of the fixed checkpoint on the given input — not evidence about generalization. Per-grid JSON contains raw/decision confusion matrices, class precision/recall/F1/support, accuracy, coverage/accuracy when decided, false-Awake counts, species strata, calibration/Brier/ECE, defined ROC-AUC/AP and recovery frame errors/censoring. CCRT seconds require known timing. Uncertain/censored truth does not become an exact event error. Results remain separate per held-out grid so grid-to-grid variation stays visible.
 
 ### Correct CCRT scores from existing results without retraining
 

@@ -341,7 +341,7 @@ def model_version(meta):
         keys.append("pose_quality_policy")
     if "training_sampling" in meta:
         keys.append("training_sampling")
-    for key in ("deepethogram_variant", "appearance_parent_version"):
+    for key in ("deepethogram_variant", "appearance_parent_version", "dinov2_backbone"):
         if key in meta:
             keys.append(key)
     return hashlib.sha256(
@@ -461,17 +461,9 @@ class SuiteModel:
         self.size = self.meta["image_size"]
         self.sessions = OrderedDict()
         self.pose = None
-        if self.kind in ("sleap-rf", "poseforge-rf"):
-            if self.kind == "sleap-rf":
-                pose_meta = json.loads((self.root / "pose/pose.json").read_text())
-                worker_class, worker_root = PoseWorker, self.root / "pose"
-            else:
-                from flyscope.models.poseforge import PoseForgeWorker
-
-                pose_meta = json.loads(
-                    (self.root / "poseforge/poseforge.json").read_text()
-                )
-                worker_class, worker_root = PoseForgeWorker, self.root / "poseforge"
+        self.features = None
+        if self.kind == "sleap-rf":
+            pose_meta = json.loads((self.root / "pose/pose.json").read_text())
             pose_preprocessing = pose_meta.get("source_crop_preprocessing")
             if (
                 pose_preprocessing is not None
@@ -487,7 +479,23 @@ class SuiteModel:
                 ).items()
                 if name in ("occupancy", "state")
             }
-            self.pose = worker_class(worker_root, device=device)
+            self.pose = PoseWorker(self.root / "pose", device=device)
+        elif self.kind == "dinov2-rf":
+            from flyscope.models.dinov2 import DinoV2Worker, read_descriptor
+
+            dinov2_meta = read_descriptor(self.root)
+            self.forest = {
+                name: compile_forest(value)
+                for name, value in json.loads(
+                    (self.root / "forest.json").read_text()
+                ).items()
+                if name in ("occupancy", "state")
+            }
+            self.features = DinoV2Worker(
+                dinov2_meta["backbone"],
+                device=device,
+                weights_path=dinov2_meta.get("weights_path"),
+            )
         else:
             import torch
 
@@ -533,7 +541,7 @@ class SuiteModel:
             images.append(im)
             foreground.append(feature)
         cropped = time.perf_counter()
-        if self.kind in ("sleap-rf", "poseforge-rf"):
+        if self.kind == "sleap-rf":
             poses = self.pose.predict(
                 [pose_input(im) for im in images], [w["id"] for w in wells]
             )
@@ -545,6 +553,16 @@ class SuiteModel:
                 forest_probabilities(
                     self.forest["state"], [pose_features(p, None) for p in poses]
                 )
+                if self.forest["state"]
+                else np.zeros((len(wells), 3))
+            )
+            probabilities = states * occupancy[:, 0, None]
+            probabilities[:, 2] = occupancy[:, 2]
+        elif self.kind == "dinov2-rf":
+            features = self.features.extract(images)
+            occupancy = forest_probabilities(self.forest["occupancy"], foreground)
+            states = (
+                forest_probabilities(self.forest["state"], features)
                 if self.forest["state"]
                 else np.zeros((len(wells), 3))
             )
@@ -663,3 +681,5 @@ class SuiteModel:
     def close(self):
         if self.pose:
             self.pose.close()
+        if self.features:
+            self.features.close()

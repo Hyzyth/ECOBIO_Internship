@@ -125,7 +125,7 @@ def input_preview():
         if len(wells) != 1:
             raise ValueError("Select exactly one well.")
         mode = request.form.get("mode", "model")
-        if mode not in ("model", "fly", "normalized"):
+        if mode not in ("model", "fly", "normalized", "stages"):
             raise ValueError("Unsupported preview mode.")
         adapter = ADAPTERS.get(request.form.get("model"))
         meta = adapter.metadata if adapter else {}
@@ -144,6 +144,7 @@ def input_preview():
             if mode == "fly"
             else meta.get("preprocessing", MASKED)
         )
+        stages_mode = mode == "stages"
         crop, mask = crop_well(image, points)
         status = "well_mask"
         if preprocessing.startswith("legacy-"):
@@ -155,23 +156,11 @@ def input_preview():
                 _, status = isolate(crop, mask)
             if preprocessing == NORMALIZED:
                 _, status = normalize_fly(crop, mask)
-            if mode == "model" and meta.get("architecture") in (
-                "sleap-rf",
-                "poseforge-rf",
-            ):
-                pose_dir = (
-                    adapter.path.parent / "pose"
-                    if meta["architecture"] == "sleap-rf"
-                    else adapter.path.parent / "poseforge"
-                )
+            if mode == "model" and meta.get("architecture") == "sleap-rf":
                 pose_meta = json.loads(
-                    (pose_dir / ("pose.json" if meta["architecture"] == "sleap-rf" else "poseforge.json")).read_text()
+                    (adapter.path.parent / "pose/pose.json").read_text()
                 )
-                size = (
-                    pose_meta["configuration"]["size"]
-                    if meta["architecture"] == "sleap-rf"
-                    else int(pose_meta.get("working_size", 256))
-                )
+                size = pose_meta["configuration"]["size"]
                 rgb = cv2.resize(pose_input(rgb), (size, size))
                 status += "_pose_centered"
 
@@ -184,6 +173,22 @@ def input_preview():
             )
 
         before, _ = crop_rgb(image, points, size)
+        if stages_mode:
+            # Labeled strip of the whole non-ML pipeline ending at the model input.
+            isolated_rgb, _ = crop_rgb(image, points, size, ISOLATED)
+            normalized_rgb, _ = crop_rgb(image, points, size, NORMALIZED)
+            labels = ["1 well crop", "2 isolated fly", "3 normalized fly", "4 model input"]
+            panels = []
+            for label, panel in zip(
+                labels, [before, isolated_rgb, normalized_rgb, rgb]
+            ):
+                tile = cv2.resize(cv2.cvtColor(panel, cv2.COLOR_RGB2BGR), (size, size))
+                bar = np.full((22, size, 3), 255, np.uint8)
+                cv2.putText(
+                    bar, label, (4, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1, cv2.LINE_AA
+                )
+                panels.append(np.concatenate([bar, tile], axis=0))
+            rgb = np.concatenate(panels, axis=1)
         return jsonify(
             image=png(rgb),
             original=png(before),
