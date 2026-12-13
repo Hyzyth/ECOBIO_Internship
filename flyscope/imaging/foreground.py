@@ -11,7 +11,8 @@ import numpy as np
 MASKED = "masked-rgb-square-white-0-1-v1"
 ISOLATED = "masked-fly-contrast-rgb-square-white-0-1-v2"
 NORMALIZED = "masked-fly-normalized-white-rgb-v1"
-PREPROCESSINGS = (MASKED, ISOLATED, NORMALIZED)
+TIGHT = "masked-fly-tight-normalized-white-rgb-v1"
+PREPROCESSINGS = (MASKED, ISOLATED, NORMALIZED, TIGHT)
 
 
 def isolate(crop, mask):
@@ -124,3 +125,33 @@ def normalize_fly(crop, mask):
             )
     rotated[~interior] = 255
     return rotated, "normalized"
+
+
+def tight_normalize(crop, mask):
+    """Normalize, then zoom to a square crop tightly around the fly.
+
+    On pixelated well images the fly occupies a small share of the well crop,
+    so the model input wastes most pixels on background. After isolation and
+    normalization, crop to the foreground bounding box with a margin and return
+    that square on white. Falls back to the normalized crop when no reliable
+    foreground exists.
+    """
+    normalized, status = normalize_fly(crop, mask)
+    if status != "normalized":
+        return normalized, status
+    gray = cv2.cvtColor(normalized, cv2.COLOR_BGR2GRAY)
+    ys, xs = np.nonzero((gray < 250) & (mask > 0))
+    if len(xs) < 25:
+        return normalized, "insufficient_foreground"
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    side = int(max(x1 - x0, y1 - y0) * 1.35) + 2
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    left, top = cx - side // 2, cy - side // 2
+    height, width = crop.shape[:2]
+    out = np.full((side, side, 3), 255, np.uint8)
+    sx0, sy0 = max(0, left), max(0, top)
+    sx1, sy1 = min(width, left + side), min(height, top + side)
+    out[sy0 - top : sy1 - top, sx0 - left : sx1 - left] = normalized[
+        sy0:sy1, sx0:sx1
+    ]
+    return out, "tight_normalized"

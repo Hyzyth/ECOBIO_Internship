@@ -110,7 +110,7 @@ def predict():
 def input_preview():
     from flyscope.imaging.geometry import parse_wells
     from flyscope.models.runtime import crop_rgb, pose_input
-    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, isolate, normalize_fly
+    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT, isolate, normalize_fly, tight_normalize
     from flyscope.models.keras import crop_well, preprocess
     from flyscope.models.registry import ADAPTERS
 
@@ -125,7 +125,7 @@ def input_preview():
         if len(wells) != 1:
             raise ValueError("Select exactly one well.")
         mode = request.form.get("mode", "model")
-        if mode not in ("model", "fly", "normalized", "stages"):
+        if mode not in ("model", "fly", "normalized", "tight", "stages"):
             raise ValueError("Unsupported preview mode.")
         adapter = ADAPTERS.get(request.form.get("model"))
         meta = adapter.metadata if adapter else {}
@@ -138,7 +138,9 @@ def input_preview():
             raise ValueError("Preview size must be between 32 and 1024.")
         points = wells[0]["points"]
         preprocessing = (
-            NORMALIZED
+            TIGHT
+            if mode == "tight"
+            else NORMALIZED
             if mode == "normalized"
             else ISOLATED
             if mode == "fly"
@@ -156,6 +158,8 @@ def input_preview():
                 _, status = isolate(crop, mask)
             if preprocessing == NORMALIZED:
                 _, status = normalize_fly(crop, mask)
+            if preprocessing == TIGHT:
+                _, status = tight_normalize(crop, mask)
             if mode == "model" and meta.get("architecture") == "sleap-rf":
                 pose_meta = json.loads(
                     (adapter.path.parent / "pose/pose.json").read_text()
@@ -176,11 +180,11 @@ def input_preview():
         if stages_mode:
             # Labeled strip of the whole non-ML pipeline ending at the model input.
             isolated_rgb, _ = crop_rgb(image, points, size, ISOLATED)
-            normalized_rgb, _ = crop_rgb(image, points, size, NORMALIZED)
-            labels = ["1 well crop", "2 isolated fly", "3 normalized fly", "4 model input"]
+            tight_rgb, _ = crop_rgb(image, points, size, TIGHT)
+            labels = ["1 well crop", "2 isolated fly", "3 tight normalized fly", "4 model input"]
             panels = []
             for label, panel in zip(
-                labels, [before, isolated_rgb, normalized_rgb, rgb]
+                labels, [before, isolated_rgb, tight_rgb, rgb]
             ):
                 tile = cv2.resize(cv2.cvtColor(panel, cv2.COLOR_RGB2BGR), (size, size))
                 bar = np.full((22, size, 3), 255, np.uint8)
