@@ -162,5 +162,33 @@ class DinoV2Worker:
 
         return np.concatenate(out, axis=0) if out else np.zeros((0, 2 * self.dim), np.float32)
 
+    def extract_tokens(self, images, batch_size=8):
+        """Return (cls_tokens, patch_tokens): (N, dim) and (N, P, dim)."""
+        import cv2
+        import numpy as np
+        import torch
+
+        cls_out, patch_out = [], []
+        with torch.inference_mode():
+            for offset in range(0, len(images), batch_size):
+                batch = images[offset : offset + batch_size]
+                tensors = torch.stack(
+                    [
+                        torch.from_numpy(
+                            cv2.resize(im, (INPUT_SIZE, INPUT_SIZE)).transpose(2, 0, 1).copy()
+                        ).float()
+                        / 255
+                        for im in batch
+                    ]
+                ).to(self.device)
+                features = self.model.forward_features(tensors)
+                if isinstance(features, dict):
+                    cls_out.append(features["x_norm_clstoken"].float().cpu().numpy())
+                    patch_out.append(features["x_norm_patchtokens"].float().cpu().numpy())
+                else:
+                    cls_out.append(features[:, 0].float().cpu().numpy())
+                    patch_out.append(features[:, 1:].float().cpu().numpy())
+        return np.concatenate(cls_out), np.concatenate(patch_out)
+
     def close(self):
         pass

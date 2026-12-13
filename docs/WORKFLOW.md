@@ -343,7 +343,18 @@ python tools/model_suite.py evaluate --models "$DATA_DIR/comparison-pilot" \
 
 Only list existing test directories. Experiment IDs/image hashes prevent train/test overlap. Renaming the same physical grid does not make it independent. Fully/partly annotated test grids are accepted: all available wells receive predictions; only eligible human targets are scored. Missing truth is never a negative recovery.
 
-Open `comparison.html` for the sortable comparison. `summary.csv`/`summary.json` identify architecture, selection, immutable version and test grid. Per-grid JSON contains raw/decision confusion matrices, class precision/recall/F1/support, accuracy, coverage/accuracy when decided, false-Awake counts, species strata, calibration/Brier/ECE, defined ROC-AUC/AP and recovery frame errors/censoring. CCRT seconds require known timing. Uncertain/censored truth does not become an exact event error. Results remain separate per held-out grid so grid-to-grid variation stays visible.
+Open `comparison.html` for the sortable comparison. `summary.csv`/`summary.json` identify architecture, selection, immutable version and test grid.
+
+### See what a model learned
+
+```bash
+python tools/visualize_model.py --model "$DATA_DIR/comparison-full/resnet18/all-annotated-wells" \
+  --image "$DATA_DIR/test-grid-1/images/frame-000075.png" \
+  --well '[[0.13,0.07],[0.14,0.10],[0.12,0.13],[0.11,0.10]]' \
+  --output "$DATA_DIR/resnet18-explanation.png"
+```
+
+`visualize_model.py` writes a PNG report plus a JSON summary per checkpoint, with panels chosen by architecture: **Grad-CAM** class-activation overlay on the model input for the CNN models (`resnet18`/`resnet50`, and `temporal-cnn`/`deepethogram` with `--dataset DIR --annotation f12-well-3`, CAM averaged over the window / appearance stream, shown on the last frame); for **`sleap-rf`** the predicted pose overlaid on the crop plus a bar chart of the top keypoint-distance features by permutation importance (computed over up to `--max-samples` dataset annotations when `--dataset` is given); for **`dinov2-rf`** a heatmap over the 16×16 DINOv2 patch grid showing which image regions drive the state forest. The class-probability bar is always included. These are explanations of the fixed checkpoint on the given input — not evidence about generalization. Per-grid JSON contains raw/decision confusion matrices, class precision/recall/F1/support, accuracy, coverage/accuracy when decided, false-Awake counts, species strata, calibration/Brier/ECE, defined ROC-AUC/AP and recovery frame errors/censoring. CCRT seconds require known timing. Uncertain/censored truth does not become an exact event error. Results remain separate per held-out grid so grid-to-grid variation stays visible.
 
 ### Correct CCRT scores from existing results without retraining
 
