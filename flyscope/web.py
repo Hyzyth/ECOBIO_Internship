@@ -144,7 +144,7 @@ def input_preview():
             if mode == "normalized"
             else ISOLATED
             if mode == "fly"
-            else meta.get("preprocessing", MASKED)
+            else meta.get("preprocessing", TIGHT)  # default training input
         )
         stages_mode = mode == "stages"
         crop, mask = crop_well(image, points)
