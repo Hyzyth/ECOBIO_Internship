@@ -1460,8 +1460,11 @@ $("inputPreview").onclick = async () => {
     $("inputPreviewOriginal").hidden = $("inputPreviewImage").hidden = false;
     $("inputPreviewInfo").textContent =
       `${result.size} × ${result.size} · preprocessing: ${result.preprocessing} · ${result.foreground_status.replaceAll("_", " ")}` +
+      ($("model").value === "manual"
+        ? " — manual review has no model input; showing the default training input"
+        : "") +
       (result.preprocessing === "masked-rgb-square-white-0-1-v1"
-        ? " — plain well crop; train new models with --foreground normalized to feed the leg-boosted white-background fly"
+        ? " — plain well crop; train new models with --foreground tight to feed the zoomed leg-boosted white-background fly"
         : "");
   } catch (e) {
     status(e.message);
