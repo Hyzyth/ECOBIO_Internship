@@ -1459,7 +1459,10 @@ $("inputPreview").onclick = async () => {
     $("inputPreviewImage").src = result.image;
     $("inputPreviewOriginal").hidden = $("inputPreviewImage").hidden = false;
     $("inputPreviewInfo").textContent =
-      `${result.size} × ${result.size} · ${result.foreground_status.replaceAll("_", " ")}`;
+      `${result.size} × ${result.size} · preprocessing: ${result.preprocessing} · ${result.foreground_status.replaceAll("_", " ")}` +
+      (result.preprocessing === "masked-rgb-square-white-0-1-v1"
+        ? " — plain well crop; train new models with --foreground normalized to feed the leg-boosted white-background fly"
+        : "");
   } catch (e) {
     status(e.message);
   }
