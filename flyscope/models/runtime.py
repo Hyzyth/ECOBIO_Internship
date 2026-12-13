@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import cv2
 from flyscope.models.keras import crop_well, occupancy_features
-from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, PREPROCESSINGS, isolate
+from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT, PREPROCESSINGS, isolate
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 CLASSES = ["coma", "awake", "empty"]
@@ -41,9 +41,14 @@ def crop_rgb(image, points, size=128, preprocessing=PREPROCESSING):
         from flyscope.imaging.foreground import normalize_fly
 
         crop, _ = normalize_fly(crop, mask)
+    elif preprocessing == TIGHT:
+        from flyscope.imaging.foreground import tight_normalize
+
+        crop, _ = tight_normalize(crop, mask)
     elif preprocessing == ISOLATED:
         crop, _ = isolate(crop, mask)
-    crop[mask == 0] = 255
+    if crop.shape[:2] == mask.shape:
+        crop[mask == 0] = 255
     side = max(crop.shape[:2])
     square = np.full((side, side, 3), 255, np.uint8)
     left, top = (side - crop.shape[1]) // 2, (side - crop.shape[0]) // 2

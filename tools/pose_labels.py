@@ -29,9 +29,9 @@ def main():
     )
     p.add_argument(
         "--foreground",
-        choices=["well", "fly", "normalized"],
-        default="normalized",
-        help="Match the NEW behavior checkpoint's crop preprocessing (default: normalized, like model_suite.py)",
+        choices=["well", "fly", "normalized", "tight"],
+        default="tight",
+        help="Match the NEW behavior checkpoint's crop preprocessing (default: tight, like model_suite.py)",
     )
     a = p.parse_args()
     m = prepare(

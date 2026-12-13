@@ -28,7 +28,7 @@ from flyscope.training.trainers import train_model
 
 from .data import TrainingData
 from .plans import plan_for, checked_plan
-from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED
+from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT
 from .sampling import thin_targets, dense_transition_targets
 from flyscope.evaluation import model_paths, finish_evaluation
 
@@ -212,9 +212,9 @@ def main(argv=None):
     compare.add_argument("--image-size", type=int, default=128)
     compare.add_argument(
         "--foreground",
-        choices=["well", "fly", "normalized"],
-        default="normalized",
-        help="Default normalized: fly isolated on white with stretched contrast/luminosity, CLAHE + unsharp so legs pop, rotated horizontal; use well/fly for controlled ablations against older checkpoints",
+        choices=["well", "fly", "normalized", "tight"],
+        default="tight",
+        help="Default tight: normalized fly (white background, stretched contrast, legs boosted via CLAHE+unsharp, horizontal) zoomed to a tight square around the fly; normalized keeps the whole well crop; well/fly are ablation baselines",
     )
     compare.add_argument(
         "--thin-static",
@@ -415,7 +415,9 @@ def main(argv=None):
             )
         data = TrainingData(args.train, announce)
         data.preprocessing = (
-            NORMALIZED
+            TIGHT
+            if args.foreground == "tight"
+            else NORMALIZED
             if args.foreground == "normalized"
             else ISOLATED
             if args.foreground == "fly"

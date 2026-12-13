@@ -11,8 +11,10 @@ from flyscope.imaging.foreground import (
     MASKED,
     NORMALIZED,
     PREPROCESSINGS,
+    TIGHT,
     isolate,
     normalize_fly,
+    tight_normalize,
 )
 from flyscope.models.runtime import crop_rgb
 
@@ -84,6 +86,22 @@ class NormalizeFlyTests(unittest.TestCase):
         out, status = normalize_fly(flat, mask)
         self.assertIn(status, ("flat_foreground", "no_reliable_foreground", "ambiguous_foreground", "insufficient_foreground"))
         np.testing.assert_array_equal(out, isolate(flat, mask)[0])
+
+    def test_tight_normalize_zooms_to_the_fly_on_white(self):
+        crop, mask = fly_crop(angle_deg=40)
+        # pad the well so the fly is small inside it, like a real well crop
+        big = np.full((240, 240, 3), 200, np.uint8)
+        big[60:180, 60:180] = crop
+        big_mask = np.full((240, 240), 255, np.uint8)
+        out, status = tight_normalize(big, big_mask)
+        self.assertEqual(status, "tight_normalized")
+        self.assertLess(out.shape[0], 240)  # zoomed in
+        gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+        self.assertTrue((out[0, 0] == 255).all())  # white margin
+        self.assertGreater((gray < 250).sum(), 50)  # fly present
+        rgb, _ = crop_rgb(big, [[0, 0], [1, 0], [1, 1], [0, 1]], 128, TIGHT)
+        self.assertEqual(rgb.shape, (128, 128, 3))
+        self.assertIn(TIGHT, PREPROCESSINGS)
 
     def test_crop_rgb_supports_the_normalized_mode(self):
         crop, mask = fly_crop(angle_deg=45)
