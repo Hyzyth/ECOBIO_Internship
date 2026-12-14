@@ -128,15 +128,18 @@ def save_report(path, panels, title, summary):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(panels), figsize=(4 * len(panels), 4))
+    import textwrap
+
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.5 * len(panels), 4.5))
     if len(panels) == 1:
         axes = [axes]
     for ax, (name, content, kind) in zip(axes, panels):
         if kind == "bar":
             labels, values = zip(*content)
+            wrapped = ["\n".join(textwrap.wrap(str(l), 26)) for l in labels]
             ax.barh(range(len(labels)), values)
             ax.set_yticks(range(len(labels)))
-            ax.set_yticklabels(labels, fontsize=8)
+            ax.set_yticklabels(wrapped, fontsize=7)
             ax.invert_yaxis()
         else:
             ax.imshow(content)
@@ -303,9 +306,31 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             poses = model.pose.predict([pose_input(im) for im in images], ["well-0"])
             pose = poses[0]
             overlay = images[0].copy()
-            for p in pose["points"]:
+            edges = []
+            try:
+                pose_meta = json.loads((model.root / "pose/pose.json").read_text())
+                edges = [
+                    (pose_meta["configuration"]["nodes"].index(a), pose_meta["configuration"]["nodes"].index(b))
+                    for a, b in pose_meta["configuration"].get("skeleton", [])
+                ]
+            except Exception:
+                pass
+            for a, b in edges:
+                pa, pb = pose["points"][a], pose["points"][b]
+                if pa["visible"] and pb["visible"]:
+                    cv2.line(
+                        overlay,
+                        (int(pa["x"] * size), int(pa["y"] * size)),
+                        (int(pb["x"] * size), int(pb["y"] * size)),
+                        (0, 180, 0), 1,
+                    )
+            for node, p in zip(pose["nodes"], pose["points"]):
+                xy = (int(p["x"] * size), int(p["y"] * size))
                 if p["visible"]:
-                    cv2.circle(overlay, (int(p["x"] * size), int(p["y"] * size)), 2, (255, 0, 0), -1)
+                    cv2.circle(overlay, xy, 3, (255, 0, 0), -1)
+                else:
+                    cv2.circle(overlay, xy, 3, (160, 160, 160), 1)
+                cv2.putText(overlay, node, (xy[0] + 3, xy[1] - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.28, (255, 0, 0) if p["visible"] else (160, 160, 160), 1, cv2.LINE_AA)
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image"), ("predicted pose", overlay, "image")]
             summary["pose_nodes"] = pose["nodes"]
             if data is not None:
