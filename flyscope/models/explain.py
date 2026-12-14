@@ -348,6 +348,102 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
         model.close()
 
 
+def predict_dataset(model, dataset, max_annotations):
+    """Run a SuiteModel over an export; returns {annotation_id: predicted class}."""
+    from flyscope.models.runtime import CLASSES
+
+    data = ExplainData(dataset, model.meta["preprocessing"], model.size)
+    annotations = data.annotations
+    ids = sorted(annotations)[:max_annotations]
+    by_image = {}
+    for aid in ids:
+        by_image.setdefault(annotations[aid][1]["image_path"], []).append(aid)
+    predictions = {}
+    for image_path, aids in by_image.items():
+        aids.sort(key=lambda a: annotations[a][1]["frame_index"])
+        content = (data.dataset.root / image_path).read_bytes()
+        # predict frame by frame so temporal windows see proper history
+        for aid in aids:
+            a = annotations[aid][1]
+            record = model.predict(
+                content,
+                [{"id": a["well_uid"], "points": a["boundary_normalized"]}],
+                session=f"auto-{image_path}",
+                frame=a["frame_index"],
+            )[0]
+            probs = record.get("state_probabilities")
+            predictions[aid] = (
+                record.get("raw_prediction")
+                or CLASSES[int(np.argmax(list(probs.values())))]
+            )
+    return data, predictions
+
+
+def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=12):
+    """Emit up to 4 reports per model: gt-coma, gt-awake, pred-coma, pred-awake.
+
+    Picks the well that best combines ground-truth coma/awake annotations with
+    matching model predictions (falling back to any well with both GT classes,
+    then to any annotation), then writes {prefix}-{role}.png plus {prefix}.json.
+    Each report carries the ground-truth label and the model prediction.
+    """
+    from flyscope.models.runtime import SuiteModel
+
+    model = SuiteModel(Path(model_dir) / "model.json", device="cpu")
+    model.close()
+    data, predictions = predict_dataset(model, dataset, max_annotations)
+
+    by_well = {}
+    for aid, (ds, a) in data.annotations.items():
+        if aid in predictions:
+            by_well.setdefault(a["well_uid"], []).append(
+                (aid, a.get("label"), predictions[aid])
+            )
+    if not by_well:
+        raise ValueError("No annotations with model predictions in the dataset.")
+
+    def well_score(entries):
+        gt = {label for _, label, _ in entries}
+        correct = sum(
+            1 for _, label, p in entries if label in ("coma", "awake") and label == p
+        )
+        preds = {p for _, _, p in entries}
+        return (len(gt & {"coma", "awake"}), correct, len(preds & {"coma", "awake"}))
+
+    well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
+
+    def pick(role_pred=None, role_gt=None):
+        candidates = [
+            e for e in entries
+            if (role_pred is None or e[2] == role_pred)
+            and (role_gt is None or e[1] == role_gt)
+        ] or [e for e in entries if (role_pred is None or e[2] == role_pred)] or entries
+        # prefer frames whose prediction matches the requested gt when relevant
+        candidates.sort(
+            key=lambda e: (e[1] == role_gt if role_gt else False, e[1] == role_pred if role_pred else False),
+            reverse=True,
+        )
+        return candidates[0][0]
+
+    roles = [
+        ("gt-coma", None, "coma"),
+        ("gt-awake", None, "awake"),
+        ("pred-coma", "coma", None),
+        ("pred-awake", "awake", None),
+    ]
+    reports = []
+    for role, pred, gt in roles:
+        aid = pick(pred, gt)
+        out = f"{output_prefix}-{role}.png"
+        summary = explain(model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k)
+        summary["role"] = role
+        summary["well_uid"] = well_uid
+        summary["ground_truth"] = next(a.get("label") for i, (d, a) in data.annotations.items() if i == aid)
+        reports.append(summary)
+    Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
+    return reports
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Visualize what a trained FlyScope model learned: Grad-CAM for CNN models, pose overlay + feature importance for sleap-rf, patch heatmap for dinov2-rf."
@@ -367,7 +463,18 @@ def main(argv=None):
     parser.add_argument("--max-samples", type=int, default=48)
     parser.add_argument("--top-k", type=int, default=12)
     parser.add_argument("--output", default="model-explanation.png")
+    parser.add_argument(
+        "--auto",
+        action="store_true",
+        help="Pick a well automatically from --dataset and emit up to 4 reports: {output}-gt-coma.png, -gt-awake.png, -pred-coma.png, -pred-awake.png, plus a JSON summary",
+    )
     args = parser.parse_args(argv)
+    if args.auto:
+        if not args.dataset:
+            raise SystemExit("--auto needs --dataset.")
+        reports = explain_auto(args.model, args.dataset, args.output, args.max_samples)
+        print(json.dumps([{k: v for k, v in r.items() if k not in ("patch_grid",)} for r in reports], indent=2)[:2000])
+        return reports
     summary = explain(
         args.model,
         image=args.image,

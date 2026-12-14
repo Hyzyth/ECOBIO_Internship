@@ -359,6 +359,13 @@ python tools/visualize_model.py --model "$DATA_DIR/comparison-full/resnet18/all-
 
 `--dataset` accepts a train **or** test export; with `--annotation` it resolves the exact image and well polygon from the manifest (no hand-measured coordinates). `--image` + `--well` still works for ad-hoc images. Temporal models always need `--dataset` + `--annotation` to build the causal window.
 
+For a per-model overview of the third run, use `--auto`: it runs the checkpoint over the test export (up to `--max-samples` annotations), picks the well that best combines ground-truth coma/awake frames with matching predictions, and writes **four** reports — `{output}-gt-coma.png` (ground-truth ccrt-1), `-gt-awake.png` (ground-truth ccrt), `-pred-coma.png` (a frame the model predicted coma), `-pred-awake.png` (predicted awake) — each with raw crop, model input, visualization, probabilities, plus the GT label and prediction in `{output}.json`:
+
+```bash
+python tools/visualize_model.py --model "$DATA_DIR/comparison-full/resnet18/all-annotated-wells" \
+  --dataset "$DATA_DIR/test-grid-1" --auto --output "$DATA_DIR/viz-resnet18"
+```
+
 `visualize_model.py` writes a PNG report plus a JSON summary per checkpoint. Every report starts with the **raw well crop** next to the actual **model input** (so the preprocessing is visible), then architecture-specific panels: **Grad-CAM** class-activation overlay for the CNN models (`resnet18`/`resnet50`, and `temporal-cnn`/`deepethogram`, CAM averaged over the window / appearance stream, shown on the last frame; `--class coma|awake|empty` picks which class the CAM explains, default: predicted); for **`sleap-rf`** the predicted pose overlaid on the crop plus a bar chart of the top keypoint-distance features by permutation importance (computed over up to `--max-samples` dataset annotations); for **`dinov2-rf`** a heatmap over the 16×16 DINOv2 patch grid showing which image regions drive the state forest. The class-probability bar is always included. These are explanations of the fixed checkpoint on the given input — not evidence about generalization. Per-grid JSON contains raw/decision confusion matrices, class precision/recall/F1/support, accuracy, coverage/accuracy when decided, false-Awake counts, species strata, calibration/Brier/ECE, defined ROC-AUC/AP and recovery frame errors/censoring. CCRT seconds require known timing. Uncertain/censored truth does not become an exact event error. Results remain separate per held-out grid so grid-to-grid variation stays visible.
 
 ### Correct CCRT scores from existing results without retraining
