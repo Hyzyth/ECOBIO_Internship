@@ -399,64 +399,65 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
     for aid, (ds, a) in data.annotations.items():
         if aid in predictions:
             by_well.setdefault(a["well_uid"], []).append(
-                (aid, a.get("label"), predictions[aid])
+                (aid, a.get("label"), predictions[aid], a["frame_index"])
             )
     if not by_well:
         raise ValueError("No annotations with model predictions in the dataset.")
 
+    def transition(entries, key):
+        """(last coma before first awake, first awake) by `key` (label or pred)."""
+        ordered = sorted(entries, key=lambda e: e[3])
+        first_awake = next((e for e in ordered if key(e) == "awake"), None)
+        if first_awake is None:
+            return None, None
+        before = [e for e in ordered if e[3] < first_awake[3] and key(e) == "coma"]
+        return (before[-1] if before else None), first_awake
+
     def well_score(entries):
-        gt = {label for _, label, _ in entries}
-        correct = sum(
-            1 for _, label, p in entries if label in ("coma", "awake") and label == p
+        gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
+        pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
+        return (
+            gt_ccrt1 is not None and gt_ccrt is not None,
+            pr_ccrt1 is not None and pr_ccrt is not None,
+            len(entries),
         )
-        preds = {p for _, _, p in entries}
-        return (len(gt & {"coma", "awake"}), correct, len(preds & {"coma", "awake"}))
 
     well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
-
-    used = set()
-
-    def pick(role_pred=None, role_gt=None):
-        def key(e):
-            return (
-                e[0] not in used,  # prefer a frame not already used by another role
-                e[1] == role_gt if role_gt else False,
-                e[2] == role_pred if role_pred else False,
-            )
-
-        candidates = [
-            e for e in entries
-            if (role_pred is None or e[2] == role_pred)
-            and (role_gt is None or e[1] == role_gt)
-        ]
-        if not candidates:
-            candidates = [e for e in entries if role_pred is None or e[2] == role_pred]
-        if not candidates:
-            candidates = list(entries)
-        candidates.sort(key=key, reverse=True)
-        chosen = candidates[0][0]
-        used.add(chosen)
-        return chosen
+    ordered = sorted(entries, key=lambda e: e[3])
+    gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
+    pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
+    # fallbacks when a transition does not exist: last coma frame / first frame
+    if gt_ccrt is None:
+        comas = [e for e in ordered if e[1] == "coma"]
+        gt_ccrt = comas[-1] if comas else ordered[-1]
+    if gt_ccrt1 is None:
+        comas = [e for e in ordered if e[1] == "coma" and e[3] < gt_ccrt[3]]
+        gt_ccrt1 = comas[-1] if comas else ordered[0]
+    if pr_ccrt is None:
+        pr_ccrt = ordered[-1]
+    if pr_ccrt1 is None:
+        before = [e for e in ordered if e[3] < pr_ccrt[3]]
+        pr_ccrt1 = before[-1] if before else ordered[0]
 
     roles = [
-        ("gt-coma", None, "coma"),
-        ("gt-awake", None, "awake"),
-        ("pred-coma", "coma", None),
-        ("pred-awake", "awake", None),
+        ("gt-coma (ccrt-1)", gt_ccrt1),
+        ("gt-awake (ccrt)", gt_ccrt),
+        ("pred-coma (ccrt-1)", pr_ccrt1),
+        ("pred-awake (ccrt)", pr_ccrt),
     ]
     reports = []
-    for role, pred, gt in roles:
-        aid = pick(pred, gt)
-        out = f"{output_prefix}-{role}.png"
-        gt_label = next(a.get("label") for i, (d, a) in data.annotations.items() if i == aid)
+    for role, entry in roles:
+        aid = entry[0]
+        out = f"{output_prefix}-{role.split()[0]}.png"
         summary = explain(
             model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k,
-            note=f"{role} · well {well_uid} · {aid} · GT={gt_label} → predicted={predictions[aid]}",
+            note=f"{role} · well {well_uid} · {aid} · GT={entry[1]} → predicted={entry[2]}",
         )
         summary["role"] = role
         summary["well_uid"] = well_uid
         summary["annotation_id"] = aid
-        summary["ground_truth"] = gt_label
+        summary["ground_truth"] = entry[1]
+        summary["frame_index"] = entry[3]
         reports.append(summary)
     Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
     return reports
