@@ -165,11 +165,56 @@ def build_window_clip(data, annotation_id, size, window):
     return [images[0]] * (window - len(images)) + images
 
 
+class ExplainData:
+    """Minimal role-agnostic view of an export (train OR test) for explanations."""
+
+    def __init__(self, root, preprocessing, size):
+        import json as _json
+        from flyscope.data.datasets import Dataset
+
+        root = Path(root)
+        role = _json.loads((root / "annotations.json").read_text()).get("role", "train")
+        self.dataset = Dataset(root, role)
+        self.preprocessing = preprocessing
+        self.size = size
+        self.annotations = {aid: (self.dataset, a) for aid, a in self.dataset.annotations.items()}
+
+    def sample(self, identity, size=None):
+        from flyscope.models.runtime import crop_rgb
+
+        _, a = self.annotations[identity]
+        rgb, _ = crop_rgb(
+            self.dataset.image(a["image_path"]),
+            a["boundary_normalized"],
+            size or self.size,
+            self.preprocessing,
+        )
+        return rgb, None
+
+
+def resolve_inputs(dataset, annotation, image, well_points, preprocessing, size):
+    """Accept either --image/--well or --dataset/--annotation (exact geometry)."""
+    if image is None or well_points is None:
+        if dataset is None or annotation is None:
+            raise ValueError(
+                "Provide either --image with --well, or --dataset with --annotation."
+            )
+        data = ExplainData(dataset, preprocessing, size)
+        _, a = data.annotations[annotation]
+        image = str(data.dataset.root / a["image_path"])
+        well_points = a["boundary_normalized"]
+        return image, well_points, data
+    return image, well_points, (
+        ExplainData(dataset, preprocessing, size) if dataset is not None else None
+    )
+
+
 def explain(model_dir, image=None, well_points=None, dataset=None, annotation=None,
-            max_samples=48, top_k=12, output="model-explanation.png"):
+            max_samples=48, top_k=12, output="model-explanation.png", target_class=None):
     """Produce the explanation report. Returns the JSON summary dict."""
     import torch
 
+    from flyscope.imaging.foreground import MASKED
     from flyscope.models.runtime import (
         CLASSES,
         SuiteModel,
@@ -190,33 +235,31 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
         "preprocessing": model.meta["preprocessing"],
     }
     try:
+        image, well_points, data = resolve_inputs(
+            dataset, annotation, image, well_points, model.meta["preprocessing"], size
+        )
+        raw = cv2.imdecode(np.frombuffer(Path(image).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        if raw is None:
+            raise ValueError("Unreadable --image.")
+        raw_crop, _ = crop_rgb(raw, well_points, size, MASKED)
         if kind in ("resnet18", "resnet50", "sleap-rf", "dinov2-rf"):
-            if image is None or well_points is None:
-                raise ValueError("Image models need --image and --well.")
-            raw = cv2.imdecode(np.frombuffer(Path(image).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
-            if raw is None:
-                raise ValueError("Unreadable --image.")
             crop, _ = crop_rgb(raw, well_points, size, model.meta["preprocessing"])
             images = [crop]
         else:
-            if dataset is None or annotation is None:
-                raise ValueError("Temporal models need --dataset and --annotation.")
-            from flyscope.training.data import TrainingData
-
-            data = TrainingData([dataset])
             images = build_window_clip(data, annotation, size, model.meta["window"])
 
         if kind in ("resnet18", "resnet50"):
             x = normalize(tensor(images, device))
             with torch.inference_mode():
                 probs = model.network(x).softmax(1)[0].cpu().numpy()
-            target = int(probs.argmax())
+            target = CLASSES.index(target_class) if target_class else int(probs.argmax())
             cam, _ = grad_cam(model.network, x, target, device)
-            summary["prediction"] = CLASSES[target]
+            summary["prediction"] = CLASSES[int(probs.argmax())]
+            summary["cam_target_class"] = CLASSES[target]
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
-            panels = [("model input", images[0], "image")]
+            panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image")]
             if cam is not None:
-                panels.append(("grad-cam (predicted class)", overlay_cam(images[0], cv2.resize(cam, (size, size))), "image"))
+                panels.append((f"grad-cam ({CLASSES[target]})", overlay_cam(images[0], cv2.resize(cam, (size, size))), "image"))
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
         elif kind == "temporal-cnn":
@@ -224,13 +267,15 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
             with torch.inference_mode():
                 probs = model.network(x).softmax(1)[0].cpu().numpy()
-            target = int(probs.argmax())
+            target = CLASSES.index(target_class) if target_class else int(probs.argmax())
             cam, _ = grad_cam(model.network, x, target, device)
-            summary["prediction"] = CLASSES[target]
+            summary["prediction"] = CLASSES[int(probs.argmax())]
+            summary["cam_target_class"] = CLASSES[target]
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("last frame of window", images[-1], "image")]
             if cam is not None:
                 panels.append(("grad-cam over window", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+                summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
         elif kind == "deepethogram":
             window = model.meta["window"]
@@ -243,13 +288,15 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
                     else model.network.temporal(current)[:, :, -1]
                 )
                 probs = logits.softmax(1)[0].cpu().numpy()
-            target = int(probs.argmax())
+            target = CLASSES.index(target_class) if target_class else int(probs.argmax())
             cam, _ = grad_cam(model.network.appearance, normalize(tensor([images[-1]], device)), target, device)
-            summary["prediction"] = CLASSES[target]
+            summary["prediction"] = CLASSES[int(probs.argmax())]
+            summary["cam_target_class"] = CLASSES[target]
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
-            panels = [("last frame of window", images[-1], "image")]
+            panels = [("raw last frame", raw_crop, "image"), ("last frame of window", images[-1], "image")]
             if cam is not None:
                 panels.append(("appearance grad-cam", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+                summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
         elif kind == "sleap-rf":
             poses = model.pose.predict([pose_input(im) for im in images], ["well-0"])
@@ -258,12 +305,9 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             for p in pose["points"]:
                 if p["visible"]:
                     cv2.circle(overlay, (int(p["x"] * size), int(p["y"] * size)), 2, (255, 0, 0), -1)
-            panels = [("model input", images[0], "image"), ("predicted pose", overlay, "image")]
+            panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image"), ("predicted pose", overlay, "image")]
             summary["pose_nodes"] = pose["nodes"]
-            if dataset is not None:
-                from flyscope.training.data import TrainingData
-
-                data = TrainingData([dataset])
+            if data is not None:
                 ids = sorted(data.annotations)[:max_samples]
                 crops = [data.sample(k, size) for k in ids]
                 pose_list = model.pose.predict([pose_input(c[0]) for c in crops], ids)
@@ -278,11 +322,8 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             feats = model.features.extract(images)
             state = forest_probabilities(model.forest["state"], feats)[0]
             summary["state_probabilities"] = dict(zip(CLASSES, map(float, state)))
-            panels = [("model input", images[0], "image")]
-            if dataset is not None:
-                from flyscope.training.data import TrainingData
-
-                data = TrainingData([dataset])
+            panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image")]
+            if data is not None:
                 ids = sorted(data.annotations)[:max_samples]
                 crops = [data.sample(k, size)[0] for k in ids]
                 cls, patches = model.features.extract_tokens(crops)
@@ -319,9 +360,10 @@ def main(argv=None):
     )
     parser.add_argument(
         "--dataset",
-        help="Dataset directory (required for temporal models; enables forest importance over many samples)",
+        help="Export directory (train or test role). With --annotation it supplies the exact image and well geometry; also enables forest importance over many samples",
     )
-    parser.add_argument("--annotation", help="Annotation id like f12-well-3 (temporal models)")
+    parser.add_argument("--annotation", help="Annotation id like f75-well-3; with --dataset gives exact geometry (required for temporal models)")
+    parser.add_argument("--class", choices=["coma", "awake", "empty"], help="Class to explain in the Grad-CAM panel (default: predicted class)")
     parser.add_argument("--max-samples", type=int, default=48)
     parser.add_argument("--top-k", type=int, default=12)
     parser.add_argument("--output", default="model-explanation.png")
@@ -335,6 +377,7 @@ def main(argv=None):
         max_samples=args.max_samples,
         top_k=args.top_k,
         output=args.output,
+        target_class=getattr(args, "class"),
     )
     print(json.dumps({k: v for k, v in summary.items() if k != "patch_grid"}, indent=2)[:2000])
     return summary

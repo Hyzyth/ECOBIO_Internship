@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tests.test_validation_protocol import annotated_grid
+
 import numpy as np
 import torch
 
@@ -75,6 +77,66 @@ class ExplainTests(unittest.TestCase):
             self.assertGreater(summary["grad_cam_max"], 0)
             self.assertTrue(out.is_file() and out.stat().st_size > 5000)
             self.assertTrue(Path(str(out).rsplit(".", 1)[0] + ".json").is_file())
+
+    def test_dataset_annotation_resolves_exact_geometry_on_test_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train_ds, test_ds = annotated_grid(root / "fixture")
+            out = root / "results"
+            from flyscope.training.comparison import main
+
+            main(
+                [
+                    "compare", "--train", str(train_ds), "--test", str(test_ds),
+                    "--architectures", "resnet18", "--runs", "all-annotated-wells",
+                    "--cross-validation-folds", "2", "--epochs", "1",
+                    "--batch-size", "4", "--device", "cpu", "--output", str(out),
+                ]
+            )
+            checkpoint = out / "resnet18" / "all-annotated-wells" / "fold-0"
+            annotation = sorted(
+                json.loads((test_ds / "annotations.json").read_text())["annotations"],
+                key=lambda a: a["id"],
+            )[0]["id"]
+            summary = explain(
+                checkpoint,
+                dataset=str(test_ds),
+                annotation=annotation,
+                target_class="awake",
+                output=str(root / "expl-test.png"),
+            )
+            self.assertEqual(summary["cam_target_class"], "awake")
+            self.assertIn(summary["prediction"], ("coma", "awake", "empty"))
+            self.assertGreater(summary["grad_cam_max"], 0)
+
+    def test_temporal_cnn_works_from_test_dataset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train_ds, test_ds = annotated_grid(root / "fixture")
+            out = root / "results"
+            from flyscope.training.comparison import main
+
+            main(
+                [
+                    "compare", "--train", str(train_ds), "--test", str(test_ds),
+                    "--architectures", "temporal-cnn", "--runs", "all-annotated-wells",
+                    "--cross-validation-folds", "2", "--epochs", "1",
+                    "--batch-size", "4", "--device", "cpu", "--output", str(out),
+                ]
+            )
+            checkpoint = out / "temporal-cnn" / "all-annotated-wells" / "fold-0"
+            annotation = sorted(
+                json.loads((test_ds / "annotations.json").read_text())["annotations"],
+                key=lambda a: a["id"],
+            )[0]["id"]
+            summary = explain(
+                checkpoint,
+                dataset=str(test_ds),
+                annotation=annotation,
+                output=str(root / "expl-temporal.png"),
+            )
+            self.assertEqual(summary["architecture"], "temporal-cnn")
+            self.assertIn("grad_cam_max", summary)
 
     def test_dinov2_patch_heatmap_report(self):
         original = dinov2.build_backbone
