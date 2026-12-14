@@ -122,6 +122,16 @@ def pose_feature_names(nodes):
     return names
 
 
+def prob_lines(probs):
+    from flyscope.models.runtime import CLASSES
+
+    best = max(range(len(CLASSES)), key=lambda i: probs[i])
+    return [
+        (f"{CLASSES[i]}: {probs[i]:.2f}" + ("  ← predicted" if i == best else ""), i == best)
+        for i in range(len(CLASSES))
+    ]
+
+
 def save_report(path, panels, title, summary):
     import matplotlib
 
@@ -143,6 +153,16 @@ def save_report(path, panels, title, summary):
             ax.set_yticks(range(len(labels)))
             ax.set_yticklabels(wrapped, fontsize=7)
             ax.invert_yaxis()
+        elif kind == "text":
+            for i, (line, bold) in enumerate(content):
+                ax.text(
+                    0.05,
+                    0.92 - i * 0.16,
+                    line,
+                    transform=ax.transAxes,
+                    fontsize=12,
+                    fontweight="bold" if bold else "normal",
+                )
         else:
             ax.imshow(content)
         ax.set_title(name, fontsize=10)
@@ -267,7 +287,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             if cam is not None:
                 panels.append((f"grad-cam ({CLASSES[target]})", overlay_cam(images[0], cv2.resize(cam, (size, size))), "image"))
                 summary["grad_cam_max"] = float(cam.max())
-            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+            panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "temporal-cnn":
             window = model.meta["window"]
             x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
@@ -282,7 +302,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             if cam is not None:
                 panels.append(("grad-cam over window", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
                 summary["grad_cam_max"] = float(cam.max())
-            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+            panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "deepethogram":
             window = model.meta["window"]
             x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
@@ -303,7 +323,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             if cam is not None:
                 panels.append(("appearance grad-cam", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
                 summary["grad_cam_max"] = float(cam.max())
-            panels.append(("class probabilities", list(zip(CLASSES, probs)), "bar"))
+            panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "sleap-rf":
             poses = model.pose.predict([pose_input(im) for im in images], ["well-0"])
             pose = poses[0]
@@ -383,7 +403,13 @@ def predict_dataset(model, dataset, max_annotations):
 
     data = ExplainData(dataset, model.meta["preprocessing"], model.size)
     annotations = data.annotations
-    ids = sorted(annotations)[:max_annotations]
+    # sample evenly across the timeline, not lexicographically by id
+    ordered_ids = sorted(annotations, key=lambda a: (annotations[a][1]["frame_index"], a))
+    if len(ordered_ids) > max_annotations:
+        step = len(ordered_ids) / max_annotations
+        ids = sorted({ordered_ids[int(i * step)] for i in range(max_annotations)})
+    else:
+        ids = ordered_ids
     by_image = {}
     for aid in ids:
         by_image.setdefault(annotations[aid][1]["image_path"], []).append(aid)
@@ -451,7 +477,9 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
         return (
             gt_ccrt1 is not None and gt_ccrt is not None,
             pr_ccrt1 is not None and pr_ccrt is not None,
-            len(entries),
+            any(e[1] == "awake" for e in entries),
+            any(e[2] == "awake" for e in entries),
+            len({e[3] for e in entries}),
         )
 
     well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
