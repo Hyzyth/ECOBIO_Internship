@@ -198,7 +198,13 @@ class ExplainAutoTests(unittest.TestCase):
             self.assertLess(
                 by_role["gt-coma"]["frame_index"], by_role["gt-awake"]["frame_index"]
             )
+            aids = [r["annotation_id"] for r in reports]
+            self.assertGreaterEqual(len(set(aids)), 2)  # not the same frame 4 times
             for name, r in by_role.items():
                 self.assertIn("prediction", r)
-                self.assertTrue(Path(f"{prefix}-{name}.png").is_file())
+                png = Path(f"{prefix}-{name}.png")
+                self.assertTrue(png.is_file())
+                per_report = json.loads(png.with_suffix(".json").read_text())
+                self.assertEqual(per_report["role"].split()[0], name)
+                self.assertEqual(per_report["annotation_id"], r["annotation_id"])
             self.assertTrue(Path(f"{prefix}.json").is_file())

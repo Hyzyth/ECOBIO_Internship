@@ -137,7 +137,9 @@ def save_report(path, panels, title, summary):
         if kind == "bar":
             labels, values = zip(*content)
             wrapped = ["\n".join(textwrap.wrap(str(l), 26)) for l in labels]
-            ax.barh(range(len(labels)), values)
+            bars = ax.barh(range(len(labels)), values)
+            ax.bar_label(bars, fmt="%.2f", fontsize=7, padding=2)
+            ax.set_xlim(0, max(values) * 1.18 if values else 1)
             ax.set_yticks(range(len(labels)))
             ax.set_yticklabels(wrapped, fontsize=7)
             ax.invert_yaxis()
@@ -398,11 +400,12 @@ def predict_dataset(model, dataset, max_annotations):
                 session=f"auto-{image_path}",
                 frame=a["frame_index"],
             )[0]
-            probs = record.get("state_probabilities")
-            predictions[aid] = (
-                record.get("raw_prediction")
-                or CLASSES[int(np.argmax(list(probs.values())))]
-            )
+            probs = record.get("state_probabilities") or {}
+            predictions[aid] = {
+                "prediction": record.get("raw_prediction")
+                or CLASSES[int(np.argmax(list(probs.values())))],
+                "probabilities": probs,
+            }
     return data, predictions
 
 
@@ -424,7 +427,8 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
     for aid, (ds, a) in data.annotations.items():
         if aid in predictions:
             by_well.setdefault(a["well_uid"], []).append(
-                (aid, a.get("label"), predictions[aid], a["frame_index"])
+                (aid, a.get("label"), predictions[aid]["prediction"], a["frame_index"],
+                 predictions[aid]["probabilities"])
             )
     if not by_well:
         raise ValueError("No annotations with model predictions in the dataset.")
@@ -437,6 +441,9 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
             return None, None
         before = [e for e in ordered if e[3] < first_awake[3] and key(e) == "coma"]
         return (before[-1] if before else None), first_awake
+
+    def best_by_prob(entries, cls):
+        return max(entries, key=lambda e: e[4].get(cls, 0.0))
 
     def well_score(entries):
         gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
@@ -459,10 +466,10 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
         comas = [e for e in ordered if e[1] == "coma" and e[3] < gt_ccrt[3]]
         gt_ccrt1 = comas[-1] if comas else ordered[0]
     if pr_ccrt is None:
-        pr_ccrt = ordered[-1]
+        pr_ccrt = best_by_prob(ordered, "awake")  # most-awake frame as fallback
     if pr_ccrt1 is None:
-        before = [e for e in ordered if e[3] < pr_ccrt[3]]
-        pr_ccrt1 = before[-1] if before else ordered[0]
+        comas = [e for e in ordered if e[2] == "coma" and e[3] < pr_ccrt[3]]
+        pr_ccrt1 = comas[-1] if comas else best_by_prob(ordered, "coma")
 
     roles = [
         ("gt-coma (ccrt-1)", gt_ccrt1),
@@ -483,7 +490,9 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
         summary["annotation_id"] = aid
         summary["ground_truth"] = entry[1]
         summary["frame_index"] = entry[3]
+        summary["probabilities"] = entry[4]
         reports.append(summary)
+        Path(out).with_suffix(".json").write_text(json.dumps(summary, indent=2))
     Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
     return reports
 
