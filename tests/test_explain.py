@@ -165,3 +165,34 @@ class ExplainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExplainAutoTests(unittest.TestCase):
+    def test_auto_picks_wells_and_emits_reports(self):
+        from flyscope.models.explain import explain_auto
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train_ds, test_ds = annotated_grid(root / "fixture")
+            out = root / "results"
+            from flyscope.training.comparison import main
+
+            main(
+                [
+                    "compare", "--train", str(train_ds), "--test", str(test_ds),
+                    "--architectures", "resnet18", "--runs", "all-annotated-wells",
+                    "--cross-validation-folds", "2", "--epochs", "1",
+                    "--batch-size", "4", "--device", "cpu", "--output", str(out),
+                ]
+            )
+            checkpoint = out / "resnet18" / "all-annotated-wells" / "fold-0"
+            prefix = str(root / "auto-viz")
+            reports = explain_auto(checkpoint, str(test_ds), prefix)
+            self.assertEqual(len(reports), 4)
+            roles = {r["role"] for r in reports}
+            self.assertEqual(roles, {"gt-coma", "gt-awake", "pred-coma", "pred-awake"})
+            for r in reports:
+                self.assertIn("ground_truth", r)
+                self.assertIn("prediction", r)
+                self.assertTrue(Path(f"{prefix}-{r['role']}.png").is_file())
+            self.assertTrue(Path(f"{prefix}.json").is_file())
