@@ -136,11 +136,11 @@ def save_report(path, panels, title, summary):
             labels, values = zip(*content)
             ax.barh(range(len(labels)), values)
             ax.set_yticks(range(len(labels)))
-            ax.set_yticklabels(labels, fontsize=6)
+            ax.set_yticklabels(labels, fontsize=8)
             ax.invert_yaxis()
         else:
             ax.imshow(content)
-        ax.set_title(name, fontsize=9)
+        ax.set_title(name, fontsize=10)
         ax.axis("off")
     fig.suptitle(title, fontsize=11)
     fig.tight_layout()
@@ -210,7 +210,8 @@ def resolve_inputs(dataset, annotation, image, well_points, preprocessing, size)
 
 
 def explain(model_dir, image=None, well_points=None, dataset=None, annotation=None,
-            max_samples=48, top_k=12, output="model-explanation.png", target_class=None):
+            max_samples=48, top_k=12, output="model-explanation.png", target_class=None,
+            note=None):
     """Produce the explanation report. Returns the JSON summary dict."""
     import torch
 
@@ -342,7 +343,8 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
         else:
             raise ValueError(f"No visualization available for architecture {kind!r}.")
 
-        save_report(output, panels, f"{kind} — what the model looks at", summary)
+        title = f"{kind} — what the model looks at" + (f" · {note}" if note else "")
+        save_report(output, panels, title, summary)
         return summary
     finally:
         model.close()
@@ -412,18 +414,29 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
 
     well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
 
+    used = set()
+
     def pick(role_pred=None, role_gt=None):
+        def key(e):
+            return (
+                e[0] not in used,  # prefer a frame not already used by another role
+                e[1] == role_gt if role_gt else False,
+                e[2] == role_pred if role_pred else False,
+            )
+
         candidates = [
             e for e in entries
             if (role_pred is None or e[2] == role_pred)
             and (role_gt is None or e[1] == role_gt)
-        ] or [e for e in entries if (role_pred is None or e[2] == role_pred)] or entries
-        # prefer frames whose prediction matches the requested gt when relevant
-        candidates.sort(
-            key=lambda e: (e[1] == role_gt if role_gt else False, e[1] == role_pred if role_pred else False),
-            reverse=True,
-        )
-        return candidates[0][0]
+        ]
+        if not candidates:
+            candidates = [e for e in entries if role_pred is None or e[2] == role_pred]
+        if not candidates:
+            candidates = list(entries)
+        candidates.sort(key=key, reverse=True)
+        chosen = candidates[0][0]
+        used.add(chosen)
+        return chosen
 
     roles = [
         ("gt-coma", None, "coma"),
@@ -435,10 +448,15 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
     for role, pred, gt in roles:
         aid = pick(pred, gt)
         out = f"{output_prefix}-{role}.png"
-        summary = explain(model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k)
+        gt_label = next(a.get("label") for i, (d, a) in data.annotations.items() if i == aid)
+        summary = explain(
+            model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k,
+            note=f"{role} · well {well_uid} · {aid} · GT={gt_label} → predicted={predictions[aid]}",
+        )
         summary["role"] = role
         summary["well_uid"] = well_uid
-        summary["ground_truth"] = next(a.get("label") for i, (d, a) in data.annotations.items() if i == aid)
+        summary["annotation_id"] = aid
+        summary["ground_truth"] = gt_label
         reports.append(summary)
     Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
     return reports

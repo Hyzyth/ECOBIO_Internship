@@ -191,6 +191,12 @@ class ExplainAutoTests(unittest.TestCase):
             self.assertEqual(len(reports), 4)
             roles = {r["role"] for r in reports}
             self.assertEqual(roles, {"gt-coma", "gt-awake", "pred-coma", "pred-awake"})
+            # the four roles must pick distinct frames when the well has them
+            aids = [r["annotation_id"] for r in reports]
+            self.assertGreaterEqual(len(set(aids)), 2)
+            by_role = {r["role"]: r for r in reports}
+            self.assertEqual(by_role["gt-coma"]["ground_truth"], "coma")
+            self.assertEqual(by_role["gt-awake"]["ground_truth"], "awake")
             for r in reports:
                 self.assertIn("ground_truth", r)
                 self.assertIn("prediction", r)
