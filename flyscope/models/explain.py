@@ -88,6 +88,25 @@ def permutation_importance(forest, features, labels, top_k):
     return ranked, base_score
 
 
+def patch_saliency(forest, cls, patch, target):
+    """Leave-one-patch-out saliency for a single frame's target class."""
+    from flyscope.models.runtime import forest_probabilities
+
+    cls = cls.reshape(1, -1)
+    base = forest_probabilities(forest, np.concatenate([cls, patch.mean(axis=0, keepdims=True)], axis=1))[0, target]
+    mean_patch = patch.mean(axis=0)
+    grid = np.zeros(patch.shape[0])
+    for i in range(patch.shape[0]):
+        modified = patch.copy()
+        modified[i] = mean_patch
+        p = forest_probabilities(
+            forest, np.concatenate([cls, modified.mean(axis=0, keepdims=True)], axis=1)
+        )[0, target]
+        grid[i] = base - p
+    side = int(np.sqrt(patch.shape[0]))
+    return grid.reshape(side, side)
+
+
 def patch_importance(forest, cls, patches, labels, top_k):
     """Per-patch permutation importance for token features (N, P, D patches)."""
     from flyscope.models.runtime import forest_probabilities
@@ -308,14 +327,14 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             x = normalize(tensor(images, device)).reshape(1, window, 3, size, size)
             with torch.inference_mode():
                 current, fusion_logits = model.network.features(x)
-                logits = (
-                    fusion_logits
-                    if model.meta.get("deepethogram_variant") == "two-stream"
-                    else model.network.temporal(current)[:, :, -1]
-                )
+                if model.meta.get("deepethogram_variant") == "two-stream":
+                    logits = fusion_logits
+                else:
+                    history = torch.stack([current[0]] * window, dim=1).unsqueeze(0)
+                    logits = model.network.temporal(history)[:, :, -1]
                 probs = logits.softmax(1)[0].cpu().numpy()
             target = CLASSES.index(target_class) if target_class else int(probs.argmax())
-            cam, _ = grad_cam(model.network.appearance, normalize(tensor([images[-1]], device)), target, device)
+            cam, _ = grad_cam(model.network.spatial, normalize(tensor([images[-1]], device)), target, device)
             summary["prediction"] = CLASSES[int(probs.argmax())]
             summary["cam_target_class"] = CLASSES[target]
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
@@ -355,6 +374,14 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
                 cv2.putText(overlay, node, (xy[0] + 3, xy[1] - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.28, (255, 0, 0) if p["visible"] else (160, 160, 160), 1, cv2.LINE_AA)
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image"), ("predicted pose", overlay, "image")]
             summary["pose_nodes"] = pose["nodes"]
+            _, fg = crop_rgb(raw, well_points, size, model.meta["preprocessing"])
+            occupancy = forest_probabilities(model.forest["occupancy"], [fg])[0]
+            states = forest_probabilities(model.forest["state"], [pose_features(pose, None)])[0]
+            probs = states * occupancy[0] if occupancy.ndim == 1 else states * occupancy[:, 0]
+            probs = np.asarray(probs).copy()
+            probs[2] = occupancy[-1] if occupancy.ndim == 1 else occupancy[2]
+            summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
+            panels.append(("class probabilities", prob_lines(probs), "text"))
             if data is not None:
                 ids = sorted(data.annotations)[:max_samples]
                 crops = [data.sample(k, size) for k in ids]
@@ -365,28 +392,42 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
                 ranked = [(names[j], v) for j, v in ranked]
                 summary["top_features"] = ranked
                 summary["importance_base_score"] = base_score
-                panels.append(("top state-forest features", ranked, "bar"))
+                panels.append((
+                    "top state-forest features",
+                    [(f"{name}: {v:.4f}", i == 0) for i, (name, v) in enumerate(ranked)],
+                    "text",
+                ))
         elif kind == "dinov2-rf":
             feats = model.features.extract(images)
             state = forest_probabilities(model.forest["state"], feats)[0]
             summary["state_probabilities"] = dict(zip(CLASSES, map(float, state)))
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image")]
+            cls1, patches1 = model.features.extract_tokens(images)
+            target = CLASSES.index(target_class) if target_class else int(np.argmax(state))
+            grid = patch_saliency(model.forest["state"], cls1[0], patches1[0], target)
+            summary["cam_target_class"] = CLASSES[target]
+            summary["patch_grid"] = grid.tolist()
+            heat = cv2.applyColorMap(
+                ((grid / (grid.max() + 1e-9)) * 255).astype(np.uint8), cv2.COLORMAP_JET
+            )
+            heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB)
+            heat = cv2.resize(heat, (size, size), interpolation=cv2.INTER_NEAREST)
+            over = 0.55 * heat.astype(np.float32) / 255 + 0.45 * images[0].astype(np.float32) / 255
+            panels.append((f"patch saliency ({CLASSES[target]})", (np.clip(over, 0, 1) * 255).astype(np.uint8), "image"))
+            panels.append(("class probabilities", prob_lines(state), "text"))
             if data is not None:
                 ids = sorted(data.annotations)[:max_samples]
                 crops = [data.sample(k, size)[0] for k in ids]
                 cls, patches = model.features.extract_tokens(crops)
-                grid, ranked, base_score = patch_importance(model.forest["state"], cls, patches, None, top_k)
-                summary["patch_grid"] = grid.tolist()
+                grid_ds, ranked, base_score = patch_importance(model.forest["state"], cls, patches, None, top_k)
+                summary["dataset_patch_grid"] = grid_ds.tolist()
                 summary["top_patches"] = [(int(i), v) for i, v in ranked]
                 summary["importance_base_score"] = base_score
-                heat = cv2.applyColorMap(
-                    ((grid / (grid.max() + 1e-9)) * 255).astype(np.uint8), cv2.COLORMAP_JET
-                )
-                heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB)
-                heat = cv2.resize(heat, (size, size), interpolation=cv2.INTER_NEAREST)
-                over = 0.55 * heat.astype(np.float32) / 255 + 0.45 * images[0].astype(np.float32) / 255
-                panels.append(("patch importance heatmap", (np.clip(over, 0, 1) * 255).astype(np.uint8), "image"))
-                panels.append(("top patches", [(f"patch {i}", v) for i, v in ranked], "bar"))
+                panels.append((
+                    "top patches (dataset-level)",
+                    [(f"patch {i} (r{i // grid_ds.shape[0]} c{i % grid_ds.shape[0]}): {v:.5f}", j == 0) for j, (i, v) in enumerate(ranked)],
+                    "text",
+                ))
         else:
             raise ValueError(f"No visualization available for architecture {kind!r}.")
 
@@ -474,9 +515,11 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
     def well_score(entries):
         gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
         pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
+        correct = sum(1 for e in entries if e[1] in ("coma", "awake") and e[1] == e[2])
         return (
             gt_ccrt1 is not None and gt_ccrt is not None,
             pr_ccrt1 is not None and pr_ccrt is not None,
+            correct,
             any(e[1] == "awake" for e in entries),
             any(e[2] == "awake" for e in entries),
             len({e[3] for e in entries}),
