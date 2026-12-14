@@ -128,19 +128,22 @@ def save_report(path, panels, title, summary):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, len(panels), figsize=(4 * len(panels), 4))
+    import textwrap
+
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.5 * len(panels), 4.5))
     if len(panels) == 1:
         axes = [axes]
     for ax, (name, content, kind) in zip(axes, panels):
         if kind == "bar":
             labels, values = zip(*content)
+            wrapped = ["\n".join(textwrap.wrap(str(l), 26)) for l in labels]
             ax.barh(range(len(labels)), values)
             ax.set_yticks(range(len(labels)))
-            ax.set_yticklabels(labels, fontsize=6)
+            ax.set_yticklabels(wrapped, fontsize=7)
             ax.invert_yaxis()
         else:
             ax.imshow(content)
-        ax.set_title(name, fontsize=9)
+        ax.set_title(name, fontsize=10)
         ax.axis("off")
     fig.suptitle(title, fontsize=11)
     fig.tight_layout()
@@ -210,7 +213,8 @@ def resolve_inputs(dataset, annotation, image, well_points, preprocessing, size)
 
 
 def explain(model_dir, image=None, well_points=None, dataset=None, annotation=None,
-            max_samples=48, top_k=12, output="model-explanation.png", target_class=None):
+            max_samples=48, top_k=12, output="model-explanation.png", target_class=None,
+            note=None):
     """Produce the explanation report. Returns the JSON summary dict."""
     import torch
 
@@ -302,9 +306,31 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             poses = model.pose.predict([pose_input(im) for im in images], ["well-0"])
             pose = poses[0]
             overlay = images[0].copy()
-            for p in pose["points"]:
+            edges = []
+            try:
+                pose_meta = json.loads((model.root / "pose/pose.json").read_text())
+                edges = [
+                    (pose_meta["configuration"]["nodes"].index(a), pose_meta["configuration"]["nodes"].index(b))
+                    for a, b in pose_meta["configuration"].get("skeleton", [])
+                ]
+            except Exception:
+                pass
+            for a, b in edges:
+                pa, pb = pose["points"][a], pose["points"][b]
+                if pa["visible"] and pb["visible"]:
+                    cv2.line(
+                        overlay,
+                        (int(pa["x"] * size), int(pa["y"] * size)),
+                        (int(pb["x"] * size), int(pb["y"] * size)),
+                        (0, 180, 0), 1,
+                    )
+            for node, p in zip(pose["nodes"], pose["points"]):
+                xy = (int(p["x"] * size), int(p["y"] * size))
                 if p["visible"]:
-                    cv2.circle(overlay, (int(p["x"] * size), int(p["y"] * size)), 2, (255, 0, 0), -1)
+                    cv2.circle(overlay, xy, 3, (255, 0, 0), -1)
+                else:
+                    cv2.circle(overlay, xy, 3, (160, 160, 160), 1)
+                cv2.putText(overlay, node, (xy[0] + 3, xy[1] - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.28, (255, 0, 0) if p["visible"] else (160, 160, 160), 1, cv2.LINE_AA)
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image"), ("predicted pose", overlay, "image")]
             summary["pose_nodes"] = pose["nodes"]
             if data is not None:
@@ -342,7 +368,8 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
         else:
             raise ValueError(f"No visualization available for architecture {kind!r}.")
 
-        save_report(output, panels, f"{kind} — what the model looks at", summary)
+        title = f"{kind} — what the model looks at" + (f" · {note}" if note else "")
+        save_report(output, panels, title, summary)
         return summary
     finally:
         model.close()
@@ -397,48 +424,65 @@ def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=1
     for aid, (ds, a) in data.annotations.items():
         if aid in predictions:
             by_well.setdefault(a["well_uid"], []).append(
-                (aid, a.get("label"), predictions[aid])
+                (aid, a.get("label"), predictions[aid], a["frame_index"])
             )
     if not by_well:
         raise ValueError("No annotations with model predictions in the dataset.")
 
+    def transition(entries, key):
+        """(last coma before first awake, first awake) by `key` (label or pred)."""
+        ordered = sorted(entries, key=lambda e: e[3])
+        first_awake = next((e for e in ordered if key(e) == "awake"), None)
+        if first_awake is None:
+            return None, None
+        before = [e for e in ordered if e[3] < first_awake[3] and key(e) == "coma"]
+        return (before[-1] if before else None), first_awake
+
     def well_score(entries):
-        gt = {label for _, label, _ in entries}
-        correct = sum(
-            1 for _, label, p in entries if label in ("coma", "awake") and label == p
+        gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
+        pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
+        return (
+            gt_ccrt1 is not None and gt_ccrt is not None,
+            pr_ccrt1 is not None and pr_ccrt is not None,
+            len(entries),
         )
-        preds = {p for _, _, p in entries}
-        return (len(gt & {"coma", "awake"}), correct, len(preds & {"coma", "awake"}))
 
     well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
-
-    def pick(role_pred=None, role_gt=None):
-        candidates = [
-            e for e in entries
-            if (role_pred is None or e[2] == role_pred)
-            and (role_gt is None or e[1] == role_gt)
-        ] or [e for e in entries if (role_pred is None or e[2] == role_pred)] or entries
-        # prefer frames whose prediction matches the requested gt when relevant
-        candidates.sort(
-            key=lambda e: (e[1] == role_gt if role_gt else False, e[1] == role_pred if role_pred else False),
-            reverse=True,
-        )
-        return candidates[0][0]
+    ordered = sorted(entries, key=lambda e: e[3])
+    gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
+    pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
+    # fallbacks when a transition does not exist: last coma frame / first frame
+    if gt_ccrt is None:
+        comas = [e for e in ordered if e[1] == "coma"]
+        gt_ccrt = comas[-1] if comas else ordered[-1]
+    if gt_ccrt1 is None:
+        comas = [e for e in ordered if e[1] == "coma" and e[3] < gt_ccrt[3]]
+        gt_ccrt1 = comas[-1] if comas else ordered[0]
+    if pr_ccrt is None:
+        pr_ccrt = ordered[-1]
+    if pr_ccrt1 is None:
+        before = [e for e in ordered if e[3] < pr_ccrt[3]]
+        pr_ccrt1 = before[-1] if before else ordered[0]
 
     roles = [
-        ("gt-coma", None, "coma"),
-        ("gt-awake", None, "awake"),
-        ("pred-coma", "coma", None),
-        ("pred-awake", "awake", None),
+        ("gt-coma (ccrt-1)", gt_ccrt1),
+        ("gt-awake (ccrt)", gt_ccrt),
+        ("pred-coma (ccrt-1)", pr_ccrt1),
+        ("pred-awake (ccrt)", pr_ccrt),
     ]
     reports = []
-    for role, pred, gt in roles:
-        aid = pick(pred, gt)
-        out = f"{output_prefix}-{role}.png"
-        summary = explain(model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k)
+    for role, entry in roles:
+        aid = entry[0]
+        out = f"{output_prefix}-{role.split()[0]}.png"
+        summary = explain(
+            model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k,
+            note=f"{role} · well {well_uid} · {aid} · GT={entry[1]} → predicted={entry[2]}",
+        )
         summary["role"] = role
         summary["well_uid"] = well_uid
-        summary["ground_truth"] = next(a.get("label") for i, (d, a) in data.annotations.items() if i == aid)
+        summary["annotation_id"] = aid
+        summary["ground_truth"] = entry[1]
+        summary["frame_index"] = entry[3]
         reports.append(summary)
     Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
     return reports

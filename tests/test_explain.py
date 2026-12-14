@@ -189,10 +189,16 @@ class ExplainAutoTests(unittest.TestCase):
             prefix = str(root / "auto-viz")
             reports = explain_auto(checkpoint, str(test_ds), prefix)
             self.assertEqual(len(reports), 4)
-            roles = {r["role"] for r in reports}
-            self.assertEqual(roles, {"gt-coma", "gt-awake", "pred-coma", "pred-awake"})
-            for r in reports:
-                self.assertIn("ground_truth", r)
+            by_role = {r["role"].split()[0]: r for r in reports}
+            self.assertEqual(set(by_role), {"gt-coma", "gt-awake", "pred-coma", "pred-awake"})
+            # transition semantics: GT ccrt-1 is the last coma frame before the
+            # first GT awake frame (ccrt)
+            self.assertEqual(by_role["gt-coma"]["ground_truth"], "coma")
+            self.assertEqual(by_role["gt-awake"]["ground_truth"], "awake")
+            self.assertLess(
+                by_role["gt-coma"]["frame_index"], by_role["gt-awake"]["frame_index"]
+            )
+            for name, r in by_role.items():
                 self.assertIn("prediction", r)
-                self.assertTrue(Path(f"{prefix}-{r['role']}.png").is_file())
+                self.assertTrue(Path(f"{prefix}-{name}.png").is_file())
             self.assertTrue(Path(f"{prefix}.json").is_file())
