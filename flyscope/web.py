@@ -110,7 +110,7 @@ def predict():
 def input_preview():
     from flyscope.imaging.geometry import parse_wells
     from flyscope.models.runtime import crop_rgb, pose_input
-    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3, isolate, normalize_fly, tight_normalize, isolate_v3, normalize_fly_v3, tight_normalize_v3
+    from flyscope.imaging.foreground import ISOLATED_V3, NORMALIZED_V3, TIGHT_V3, isolate_v3, normalize_fly_v3, tight_normalize_v3
     from flyscope.models.keras import crop_well, preprocess
     from flyscope.models.registry import ADAPTERS
 
@@ -125,7 +125,7 @@ def input_preview():
         if len(wells) != 1:
             raise ValueError("Select exactly one well.")
         mode = request.form.get("mode", "model")
-        if mode not in ("model", "fly", "normalized", "tight", "fly_v3", "normalized_v3", "tight_v3", "stages"):
+        if mode not in ("model", "fly_v3", "normalized_v3", "tight_v3", "stages"):
             raise ValueError("Unsupported preview mode.")
         adapter = ADAPTERS.get(request.form.get("model"))
         meta = adapter.metadata if adapter else {}
@@ -138,19 +138,13 @@ def input_preview():
             raise ValueError("Preview size must be between 32 and 1024.")
         points = wells[0]["points"]
         preprocessing = (
-            TIGHT
-            if mode == "tight"
-            else NORMALIZED
-            if mode == "normalized"
-            else ISOLATED
-            if mode == "fly"
-            else TIGHT_V3
+            TIGHT_V3
             if mode == "tight_v3"
             else NORMALIZED_V3
             if mode == "normalized_v3"
             else ISOLATED_V3
             if mode == "fly_v3"
-            else meta.get("preprocessing", TIGHT)  # default training input
+            else meta.get("preprocessing", TIGHT_V3)  # default training input
         )
         stages_mode = mode == "stages"
         crop, mask = crop_well(image, points)
@@ -160,12 +154,6 @@ def input_preview():
             size, status = 200, "legacy_contrast_otsu"
         else:
             rgb, _ = crop_rgb(image, points, size, preprocessing)
-            if preprocessing == ISOLATED:
-                _, status = isolate(crop, mask)
-            if preprocessing == NORMALIZED:
-                _, status = normalize_fly(crop, mask)
-            if preprocessing == TIGHT:
-                _, status = tight_normalize(crop, mask)
             if preprocessing == ISOLATED_V3:
                 _, status = isolate_v3(crop, mask)
             if preprocessing == NORMALIZED_V3:

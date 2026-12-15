@@ -23,7 +23,7 @@ class PoseLabels(unittest.TestCase):
                 count=4,
                 size=64,
                 articulated=True,
-                foreground="fly",
+                foreground="fly_v3",
             )
             self.assertEqual(m["nodes"], NODES + JOINTS)
             self.assertIn(["thorax", "forelegLFemurTibia"], m["edges"])

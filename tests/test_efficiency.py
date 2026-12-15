@@ -9,8 +9,8 @@ from unittest.mock import patch
 from collections import OrderedDict
 import cv2
 import numpy as np
-from flyscope.imaging.foreground import isolate, ISOLATED
-from flyscope.models.runtime import crop_rgb, make_resnet, model_version
+from flyscope.imaging.foreground import isolate_v3, ISOLATED_V3
+from flyscope.models.runtime import make_resnet, model_version
 from flyscope.models.recovery import RecoveryTracker, apply_policy
 from flyscope.training.sampling import thin_targets
 from flyscope.training.data import TrainingData
@@ -27,13 +27,13 @@ class EfficiencyTests(unittest.TestCase):
         cv2.line(image, (60, 64), (60, 74), (90, 90, 90), 1)
         cv2.circle(image, (100, 100), 2, (20, 20, 20), -1)
         original = image.copy()
-        result, status = isolate(image, mask)
-        self.assertEqual(status, "isolated")
+        result, status = isolate_v3(image, mask)
+        self.assertEqual(status, "isolated_v3")
         np.testing.assert_array_equal(result[74, 60], image[74, 60])
         self.assertTrue((result[100, 100] == 255).all())
         np.testing.assert_array_equal(image, original)
         empty = np.full_like(image, 190)
-        np.testing.assert_array_equal(isolate(empty, mask)[0], empty)
+        np.testing.assert_array_equal(isolate_v3(empty, mask)[0], empty)
 
     def test_isolation_keeps_faint_wing_attached_to_fly(self):
         image = np.full((128, 128, 3), 190, np.uint8)
@@ -41,8 +41,8 @@ class EfficiencyTests(unittest.TestCase):
         cv2.ellipse(image, (60, 64), (12, 5), 0, 0, 360, (25, 25, 25), -1)
         cv2.ellipse(image, (78, 64), (10, 3), 0, 0, 360, (176, 176, 176), -1)
         cv2.circle(image, (30, 100), 2, (178, 178, 178), -1)
-        result, status = isolate(image, mask)
-        self.assertEqual(status, "isolated")
+        result, status = isolate_v3(image, mask)
+        self.assertEqual(status, "isolated_v3")
         self.assertTrue((result[64, 82] != 255).any())
         self.assertTrue((result[100, 30] == 255).all())
 
@@ -55,7 +55,7 @@ class EfficiencyTests(unittest.TestCase):
             progress = Progress(root)
             caches = []
             try:
-                for preprocessing in (data.preprocessing, ISOLATED):
+                for preprocessing in (data.preprocessing, ISOLATED_V3):
                     data.preprocessing = preprocessing
                     data.rgb.cache_clear()
                     expected = {k: data.sample(k, 64) for k in ids}
@@ -256,7 +256,7 @@ class EfficiencyTests(unittest.TestCase):
             root = Path(tmp)
             (root / "pose").mkdir()
             pose = root / "pose/pose.json"
-            pose.write_text(json.dumps({"source_crop_preprocessing": ISOLATED}))
+            pose.write_text(json.dumps({"source_crop_preprocessing": ISOLATED_V3}))
             meta = {
                 "architecture": "sleap-rf",
                 "image_size": 64,

@@ -10,7 +10,7 @@ from flyscope.web import app
 class InputPreviewTests(unittest.TestCase):
     def test_preview_shows_the_versioned_pixels_without_running_a_network(self):
         from flyscope.models.runtime import crop_rgb
-        from flyscope.imaging.foreground import ISOLATED
+        from flyscope.imaging.foreground import ISOLATED_V3
 
         image = np.full((100, 100, 3), 190, np.uint8)
         cv2.ellipse(image, (50, 50), (9, 4), 0, 0, 360, (20, 30, 40), -1)
@@ -22,7 +22,7 @@ class InputPreviewTests(unittest.TestCase):
                 data={
                     "image": (io.BytesIO(content), "image.png"),
                     "wells": json.dumps([{"id": "one", "points": points}]),
-                    "mode": "fly",
+                    "mode": "fly_v3",
                     "size": "64",
                 },
             )
@@ -33,10 +33,10 @@ class InputPreviewTests(unittest.TestCase):
                 cv2.IMREAD_COLOR,
             )
             expected = cv2.cvtColor(
-                crop_rgb(image, points, 64, ISOLATED)[0], cv2.COLOR_RGB2BGR
+                crop_rgb(image, points, 64, ISOLATED_V3)[0], cv2.COLOR_RGB2BGR
             )
             np.testing.assert_array_equal(actual, expected)
-            self.assertEqual(value["foreground_status"], "isolated")
+            self.assertEqual(value["foreground_status"], "isolated_v3")
             bad = client.post(
                 "/api/input-preview",
                 data={"image": (io.BytesIO(content), "image.png"), "wells": "[]"},

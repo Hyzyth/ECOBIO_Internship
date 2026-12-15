@@ -296,14 +296,30 @@ def write_comparison(results, out):
                     for k, v in row.items()
                 }
             )
-    event_rows = []
+    import re
+
+    def csv_safe(text):
+        return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(text)).strip("_") or "x"
+
+    # One small CSV per model/run/test grid instead of a single file mixing
+    # every model's wells.
+    well_dir = out / "recovery-wells"
+    fieldnames = [
+        "well",
+        "truth",
+        "truth_bounds",
+        "estimated_frame_index",
+        "error_frames",
+        "interval_distance_frames",
+        "missed",
+        "early",
+        "false_event",
+    ]
     for result in results:
+        event_rows = []
         for well in result["metrics"]["recovery"]["wells"]:
             event_rows.append(
                 {
-                    "model": result["model"]["architecture"],
-                    "run": result["model"]["selection"]["id"],
-                    "test_grid": result["test_experiment"],
                     "well": well["well_id"],
                     "truth": well.get(
                         "truth_measurement", well["ground_truth"]["status"]
@@ -319,22 +335,30 @@ def write_comparison(results, out):
                     "false_event": well["false_recovery"],
                 }
             )
-    with (out / "recovery-wells.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(
-            stream, fieldnames=list(event_rows[0]) if event_rows else []
+        if not event_rows:
+            continue
+        well_dir.mkdir(exist_ok=True)
+        name = "-".join(
+            (
+                csv_safe(result["model"]["architecture"]),
+                csv_safe(result["model"]["selection"]["id"]),
+                csv_safe(result["test_experiment"]),
+            )
         )
-        writer.writeheader()
-        writer.writerows(
-            {
-                k: (
-                    "'" + v
-                    if isinstance(v, str) and v.startswith(("=", "+", "-", "@"))
-                    else v
-                )
-                for k, v in row.items()
-            }
-            for row in event_rows
-        )
+        with (well_dir / f"{name}.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(
+                {
+                    k: (
+                        "'" + v
+                        if isinstance(v, str) and v.startswith(("=", "+", "-", "@"))
+                        else v
+                    )
+                    for k, v in row.items()
+                }
+                for row in event_rows
+            )
     columns = [
         "model",
         "run",

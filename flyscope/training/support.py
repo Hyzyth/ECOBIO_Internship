@@ -66,7 +66,7 @@ class Progress:
             values.get("phase"),
         )
         if not force and now - self.last.get(key, -float("inf")) < self.every:
-            return
+            return False
         self.last[key] = now
         record = {
             "event": event,
@@ -77,12 +77,15 @@ class Progress:
         self.events.write(json.dumps(record, allow_nan=False) + "\n")
         print(json.dumps(record, allow_nan=False), flush=True)
         self.table.flush()
+        return True
 
     def batch(self, **values):
-        # Every batch is retained for plotting; flush at progress intervals, not
-        # every scalar write. Epoch rows contain the original mean batch loss.
-        self.csv.writerow({"event": "batch", **values})
-        self.emit("batch", **values)
+        # Batch rows exist for the live loss view only; plotting uses epoch rows.
+        # Throttle them like the event log so large datasets do not produce
+        # thousands of near-identical lines.
+        if self.emit("batch", **values):
+            self.csv.writerow({"event": "batch", **values})
+            self.table.flush()
 
     def epoch(self, **values):
         row = {"event": "epoch", **values}

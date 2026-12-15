@@ -116,8 +116,8 @@ threshold by optimizing these test predictions.
 ## Reproducibility and checks
 
 `verified-prediction-sources.json` binds every result to its uploaded member.
-`summary.csv` and `summary.json` hold all 75 evaluations; `recovery-wells.csv`
-contains the per-individual event errors. The clarified pass/fail rule is now
+`summary.csv` and `summary.json` hold all 75 evaluations; `recovery-wells/*.csv`
+(one per model/run/test grid) contain the per-individual event errors. The clarified pass/fail rule is now
 included in the project's recovery evaluator and CSV reports. Thirty relevant
 recovery, validation and model-contract tests passed, including a low-MAE case
 that correctly fails because one individual's error exceeds eight frames.

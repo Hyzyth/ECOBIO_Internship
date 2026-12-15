@@ -377,7 +377,7 @@ python tools/plot_training.py --models "$DATA_DIR/comparison-full" \
   --output "$DATA_DIR/checkpoint-loss.png"
 ```
 
-The first command reads saved predictions, preserves their policies, and writes compact `summary.csv/json`, `comparison.html`, `recovery-wells.csv`, `recovery-audit.json` and source-file fingerprints. Old evaluations lacking timing metadata get frame-based scores only. **Within ±X frames counts every exact human recovery, including missing model events as failures.** MAE/median are conditional on detected events and must be read with detection coverage. Human annotation gaps yield a separate interval-distance measure. Model Unsure before Awake no longer silently excludes bad estimates. The second command reads `model.json` histories without loading weights; old forest training NLL stays absent if it was never recorded.
+The first command reads saved predictions, preserves their policies, and writes compact `summary.csv/json`, `comparison.html`, per-model `recovery-wells/*.csv`, `recovery-audit.json` and source-file fingerprints. Old evaluations lacking timing metadata get frame-based scores only. **Within ±X frames counts every exact human recovery, including missing model events as failures.** MAE/median are conditional on detected events and must be read with detection coverage. Human annotation gaps yield a separate interval-distance measure. Model Unsure before Awake no longer silently excludes bad estimates. The second command reads `model.json` histories without loading weights; old forest training NLL stays absent if it was never recorded.
 
 ## 9. Load trained weights in the app
 

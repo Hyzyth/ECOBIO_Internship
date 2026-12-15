@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import cv2
 from flyscope.models.keras import crop_well, occupancy_features
-from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3, PREPROCESSINGS, isolate
+from flyscope.imaging.foreground import MASKED, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3, PREPROCESSINGS
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 CLASSES = ["coma", "awake", "empty"]
@@ -37,17 +37,7 @@ def crop_rgb(image, points, size=128, preprocessing=PREPROCESSING):
         raise ValueError("Unsupported crop preprocessing.")
     crop, mask = crop_well(image, points)
     features, _ = occupancy_features(crop, mask)
-    if preprocessing == NORMALIZED:
-        from flyscope.imaging.foreground import normalize_fly
-
-        crop, _ = normalize_fly(crop, mask)
-    elif preprocessing == TIGHT:
-        from flyscope.imaging.foreground import tight_normalize
-
-        crop, _ = tight_normalize(crop, mask)
-    elif preprocessing == ISOLATED:
-        crop, _ = isolate(crop, mask)
-    elif preprocessing == NORMALIZED_V3:
+    if preprocessing == NORMALIZED_V3:
         from flyscope.imaging.foreground import normalize_fly_v3
 
         crop, _ = normalize_fly_v3(crop, mask)

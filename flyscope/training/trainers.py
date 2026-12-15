@@ -14,7 +14,6 @@ import time
 import numpy as np
 from flyscope.models.runtime import (
     CLASSES,
-    PREPROCESSING,
     POSE_PREPROCESSING,
     PoseWorker,
     make_resnet,

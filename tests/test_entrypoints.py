@@ -1,7 +1,6 @@
 """Public commands/assets work outside the repository working directory."""
 
 from contextlib import chdir
-from pathlib import Path
 import subprocess
 import sys
 import tempfile

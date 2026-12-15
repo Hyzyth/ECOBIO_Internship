@@ -15,7 +15,6 @@ from flyscope.imaging.foreground import (
     NORMALIZED_V3,
     PREPROCESSINGS,
     TIGHT_V3,
-    isolate,
     isolate_v3,
     normalize_fly_v3,
     tight_normalize_v3,
@@ -61,16 +60,11 @@ class IsolateV3Tests(unittest.TestCase):
         for mode in (ISOLATED_V3, NORMALIZED_V3, TIGHT_V3):
             self.assertIn(mode, PREPROCESSINGS)
 
-    def test_shaded_background_is_removed_much_better_than_v2(self):
+    def test_shaded_background_is_removed(self):
         crop, mask = shaded_well(angle_deg=25)
-        old, _ = isolate(crop, mask)
         new, status = isolate_v3(crop, mask)
         self.assertEqual(status, "isolated_v3")
-        old_g = cv2.cvtColor(old, cv2.COLOR_BGR2GRAY)
         new_g = cv2.cvtColor(new, cv2.COLOR_BGR2GRAY)
-        old_frac = 1 - (old_g >= 250).mean()
-        new_frac = 1 - (new_g >= 250).mean()
-        self.assertLess(new_frac, old_frac * 0.75)
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         self.assertLess(float(gray[new_g < 250].mean()), float(np.median(gray)) - 30)
         self.assertTrue((new_g[100:140, 10:60] == 255).all())
