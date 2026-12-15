@@ -153,6 +153,7 @@ def registered_suite_adapters():
             "sleap-rf",
             "deepethogram",
             "temporal-cnn",
+            "dinov2-rf",
         ]:
             raise ValueError("Unsupported suite model architecture.")
         adapters["suite-" + meta["version"][:16]] = SuiteAdapter(path, meta)
