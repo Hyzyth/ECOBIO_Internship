@@ -205,7 +205,7 @@ def _isolate_v3(crop, mask):
     # Otsu alone lands too low when the fly covers a small share of the crop;
     # the darkest few percent are the body core in every case. The absolute
     # floor keeps flat/empty wells from thresholding numerical noise.
-    core_t = max(otsu_t, np.percentile(r_in, 97), 6.0)
+    core_t = max(otsu_t, np.percentile(r_in, 95), 6.0)
     core = (resid >= core_t) & interior
     n, labels, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     if n < 2:

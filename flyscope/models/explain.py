@@ -65,6 +65,23 @@ def overlay_cam(rgb, cam):
     return (np.clip(over, 0, 1) * 255).astype(np.uint8)
 
 
+def resize_cam(cam, size):
+    """Upsample a low-resolution CAM for overlay without blocky cells.
+
+    The last conv feature map is much smaller than the model input (e.g.
+    4x4 for a 128px ResNet), so a plain resize shows hard-edged squares.
+    Bilinear resize followed by a mild full-size Gaussian keeps the peak
+    location and removes the block artifacts.
+    """
+    cam = cam.astype(np.float32)
+    up = cv2.resize(cam, (size, size), interpolation=cv2.INTER_LINEAR)
+    peak = up.max()
+    if peak <= 1e-9:
+        return up
+    sigma = max(1.0, size / max(cam.shape) / 4.0)
+    return cv2.GaussianBlur(up, (0, 0), sigma) / peak
+
+
 def permutation_importance(forest, features, labels, top_k):
     """Mean drop in target-class probability when each feature is permuted.
 
@@ -304,7 +321,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image")]
             if cam is not None:
-                panels.append((f"grad-cam ({CLASSES[target]})", overlay_cam(images[0], cv2.resize(cam, (size, size))), "image"))
+                panels.append((f"grad-cam ({CLASSES[target]})", overlay_cam(images[0], resize_cam(cam, size)), "image"))
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "temporal-cnn":
@@ -319,7 +336,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("last frame of window", images[-1], "image")]
             if cam is not None:
-                panels.append(("grad-cam over window", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+                panels.append(("grad-cam over window", overlay_cam(images[-1], resize_cam(cam, size)), "image"))
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "deepethogram":
@@ -340,7 +357,7 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("raw last frame", raw_crop, "image"), ("last frame of window", images[-1], "image")]
             if cam is not None:
-                panels.append(("appearance grad-cam", overlay_cam(images[-1], cv2.resize(cam, (size, size))), "image"))
+                panels.append(("appearance grad-cam", overlay_cam(images[-1], resize_cam(cam, size)), "image"))
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "sleap-rf":
