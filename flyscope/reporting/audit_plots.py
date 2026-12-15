@@ -8,7 +8,6 @@ def write_audit_plots(reports, output):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import numpy as np
 
     full = [r for r in reports if r["run"] == "all-annotated-wells"]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))

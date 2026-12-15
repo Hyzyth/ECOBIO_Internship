@@ -86,8 +86,9 @@ def audit(root, output, pose=None, training_log=None):
             or output in path.parents
         ):
             continue
-        with path.open() as stream:
-            result = json.load(stream)
+        from flyscope.evaluation import load_result
+
+        result = load_result(path)
         if "model" in result and "metrics" in result:
             reports.append(model_audit(result))
             print(

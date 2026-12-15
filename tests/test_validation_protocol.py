@@ -8,7 +8,6 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-import cv2
 import numpy as np
 import torch
 

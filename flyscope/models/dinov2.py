@@ -158,8 +158,6 @@ class DinoV2Worker:
                 out.append(
                     torch.cat([cls, patches], dim=1).float().cpu().numpy()
                 )
-        import numpy as np
-
         return np.concatenate(out, axis=0) if out else np.zeros((0, 2 * self.dim), np.float32)
 
     def extract_tokens(self, images, batch_size=8):

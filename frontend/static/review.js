@@ -1464,7 +1464,7 @@ $("inputPreview").onclick = async () => {
         ? " — manual review has no model input; showing the default training input"
         : "") +
       (result.preprocessing === "masked-rgb-square-white-0-1-v1"
-        ? " — plain well crop; train new models with --foreground tight to feed the zoomed leg-boosted white-background fly"
+        ? " — plain well crop; train new models with --foreground tight_v3 to feed the zoomed white-background fly"
         : "");
   } catch (e) {
     status(e.message);

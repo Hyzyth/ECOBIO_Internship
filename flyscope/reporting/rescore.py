@@ -26,10 +26,15 @@ def main():
             ("resnet18-", "resnet50-", "deepethogram-", "sleap-rf-", "temporal-cnn-")
         ):
             continue
-        raw = file.read_bytes()
-        source_hash = hashlib.sha256(raw).hexdigest()
-        r = json.loads(raw)
-        del raw
+        from flyscope.evaluation import load_result
+
+        r = load_result(file)
+        source_hash = hashlib.sha256(file.read_bytes()).hexdigest()
+        if "predictions_file" in r:
+            sidecar = file.parent / r["predictions_file"]
+            source_hash = hashlib.sha256(
+                file.read_bytes() + sidecar.read_bytes()
+            ).hexdigest()
         if "predictions" not in r or "model" not in r:
             continue
         sources.append({"path": str(file.resolve()), "sha256": source_hash})

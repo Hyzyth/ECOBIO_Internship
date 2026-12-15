@@ -7,6 +7,7 @@ import unittest
 
 from tests.test_validation_protocol import annotated_grid
 
+import cv2
 import numpy as np
 import torch
 
@@ -238,3 +239,35 @@ class ExplainAutoTests(unittest.TestCase):
                 self.assertEqual(per_report["role"].split()[0], name)
                 self.assertEqual(per_report["annotation_id"], r["annotation_id"])
             self.assertTrue(Path(f"{prefix}.json").is_file())
+
+
+class CamUpsampleTests(unittest.TestCase):
+    def test_resize_cam_keeps_peak_location_and_is_smoother_than_raw_resize(self):
+        from flyscope.models.explain import resize_cam
+
+        cam = np.zeros((4, 4), np.float32)
+        cam[1, 2] = 1.0
+        up = resize_cam(cam, 128)
+        self.assertEqual(up.shape, (128, 128))
+        self.assertGreater(float(up.max()), 0.5)
+        self.assertLessEqual(float(up.max()), 1.0)
+        peak_y, peak_x = np.unravel_index(int(up.argmax()), up.shape)
+        self.assertAlmostEqual(peak_y, 1.5 * 32, delta=8)
+        self.assertAlmostEqual(peak_x, 2.5 * 32, delta=8)
+        raw = cv2.resize(cam, (128, 128), interpolation=cv2.INTER_LINEAR)
+
+        def max_step(a):
+            return float(max(np.abs(np.diff(a, axis=0)).max(), np.abs(np.diff(a, axis=1)).max()))
+
+        self.assertLess(max_step(up), max_step(raw))
+
+    def test_overlay_cam_stays_aligned_with_the_model_input_shape(self):
+        from flyscope.models.explain import overlay_cam, resize_cam
+
+        rng = np.random.default_rng(0)
+        rgb = (rng.random((64, 64, 3)) * 255).astype(np.uint8)
+        cam = np.zeros((4, 4), np.float32)
+        cam[3, 0] = 1.0
+        out = overlay_cam(rgb, resize_cam(cam, 64))
+        self.assertEqual(out.shape, rgb.shape)
+        self.assertEqual(out.dtype, np.uint8)

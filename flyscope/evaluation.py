@@ -215,14 +215,37 @@ def model_paths(values):
     return list(dict.fromkeys(paths))
 
 
+def load_result(path):
+    """Load a per-model evaluation JSON, attaching predictions from its NDJSON sidecar."""
+    path = Path(path)
+    result = json.loads(path.read_text())
+    if "predictions" not in result:
+        sidecar = path.parent / result.get(
+            "predictions_file", path.stem + ".predictions.ndjson"
+        )
+        result["predictions"] = [
+            json.loads(line) for line in sidecar.read_text().splitlines() if line
+        ]
+    return result
+
+
 def finish_evaluation(paths, tests, out, device, progress, stop_after_awake=False):
     results = []
     for path in paths:
         for test in tests:
             result = evaluate_model(path, test, device, progress, stop_after_awake)
             results.append(result)
-            name = f"{result['model']['architecture']}-{result['model']['version'][:12]}-{test.sha[:12]}.json"
-            (out / name).write_text(json.dumps(result, indent=2, allow_nan=False))
+            name = f"{result['model']['architecture']}-{result['model']['version'][:12]}-{test.sha[:12]}"
+            # Per-frame predictions go to a compact NDJSON sidecar; the JSON
+            # keeps metadata and metrics so it stays human-readable.
+            predictions = result.pop("predictions")
+            result["predictions_file"] = name + ".predictions.ndjson"
+            (out / (name + ".json")).write_text(
+                json.dumps(result, indent=2, allow_nan=False)
+            )
+            with (out / result["predictions_file"]).open("w") as stream:
+                for record in predictions:
+                    stream.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
             print(
                 json.dumps(
                     {

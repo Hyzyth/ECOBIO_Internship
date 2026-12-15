@@ -33,7 +33,6 @@ def main():
     results = []
     base_wells = None
     reference = None
-    base_centers = None
     for frame in frames:
         content = frame.read_bytes()
         image = cv2.imdecode(np.frombuffer(content, np.uint8), cv2.IMREAD_COLOR)
@@ -95,7 +94,6 @@ def main():
                 {"id": str(i), "points": w["points"]} for i, w in enumerate(wells)
             ]
             reference = content
-            base_centers = centers
         else:
             alignment = align_wells(reference, content, json.dumps(base_wells))
             if [w["id"] for w in alignment["wells"]] != [w["id"] for w in base_wells]:

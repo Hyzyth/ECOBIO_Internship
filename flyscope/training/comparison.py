@@ -28,7 +28,7 @@ from flyscope.training.trainers import train_model
 
 from .data import TrainingData
 from .plans import plan_for, checked_plan
-from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT
+from flyscope.imaging.foreground import MASKED, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3
 from .sampling import thin_targets, dense_transition_targets
 from flyscope.evaluation import model_paths, finish_evaluation
 
@@ -212,9 +212,9 @@ def main(argv=None):
     compare.add_argument("--image-size", type=int, default=128)
     compare.add_argument(
         "--foreground",
-        choices=["well", "fly", "normalized", "tight"],
-        default="tight",
-        help="Default tight: normalized fly (white background, stretched contrast, legs boosted via CLAHE+unsharp, horizontal) zoomed to a tight square around the fly; normalized keeps the whole well crop; well/fly are ablation baselines",
+        choices=["well", "fly_v3", "normalized_v3", "tight_v3"],
+        default="tight_v3",
+        help="Default tight_v3: residual+hysteresis isolated fly on white, body-axis horizontal, gently stretched, zoomed to a tight square around the fly; normalized_v3 keeps the whole well crop; well/fly_v3 are ablation baselines",
     )
     compare.add_argument(
         "--thin-static",
@@ -415,12 +415,12 @@ def main(argv=None):
             )
         data = TrainingData(args.train, announce)
         data.preprocessing = (
-            TIGHT
-            if args.foreground == "tight"
-            else NORMALIZED
-            if args.foreground == "normalized"
-            else ISOLATED
-            if args.foreground == "fly"
+            TIGHT_V3
+            if args.foreground == "tight_v3"
+            else NORMALIZED_V3
+            if args.foreground == "normalized_v3"
+            else ISOLATED_V3
+            if args.foreground == "fly_v3"
             else MASKED
         )
         if any(

@@ -1,7 +1,5 @@
 import importlib.util
-import json
 import unittest
-from pathlib import Path
 import cv2
 import numpy as np
 from flyscope.models.keras import (
@@ -9,7 +7,6 @@ from flyscope.models.keras import (
     MODELS,
     crop_well,
     preprocess,
-    occupancy_features,
     fit_occupancy,
     occupancy_decision,
 )

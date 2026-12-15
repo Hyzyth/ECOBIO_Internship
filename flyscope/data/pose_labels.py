@@ -55,7 +55,7 @@ def prepare(
     skeleton=None,
     wells=None,
     articulated=False,
-    foreground="tight",
+    foreground="tight_v3",
 ):
     from flyscope.models.runtime import crop_rgb, pose_input, POSE_PREPROCESSING
 
@@ -73,17 +73,17 @@ def prepare(
     nodes = list(nodes)
     if articulated:
         nodes.extend(n for n in JOINTS if n not in nodes)
-    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT
+    from flyscope.imaging.foreground import MASKED, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3
 
-    if foreground not in ("well", "fly", "normalized", "tight"):
-        raise ValueError("Foreground must be well, fly, normalized or tight.")
+    if foreground not in ("well", "fly_v3", "normalized_v3", "tight_v3"):
+        raise ValueError("Foreground must be well, fly_v3, normalized_v3 or tight_v3.")
     preprocessing = (
-        TIGHT
-        if foreground == "tight"
-        else NORMALIZED
-        if foreground == "normalized"
-        else ISOLATED
-        if foreground == "fly"
+        TIGHT_V3
+        if foreground == "tight_v3"
+        else NORMALIZED_V3
+        if foreground == "normalized_v3"
+        else ISOLATED_V3
+        if foreground == "fly_v3"
         else MASKED
     )
     labels = {

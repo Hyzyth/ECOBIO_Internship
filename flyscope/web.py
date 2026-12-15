@@ -110,7 +110,7 @@ def predict():
 def input_preview():
     from flyscope.imaging.geometry import parse_wells
     from flyscope.models.runtime import crop_rgb, pose_input
-    from flyscope.imaging.foreground import MASKED, ISOLATED, NORMALIZED, TIGHT, isolate, normalize_fly, tight_normalize
+    from flyscope.imaging.foreground import ISOLATED_V3, NORMALIZED_V3, TIGHT_V3, isolate_v3, normalize_fly_v3, tight_normalize_v3
     from flyscope.models.keras import crop_well, preprocess
     from flyscope.models.registry import ADAPTERS
 
@@ -125,7 +125,7 @@ def input_preview():
         if len(wells) != 1:
             raise ValueError("Select exactly one well.")
         mode = request.form.get("mode", "model")
-        if mode not in ("model", "fly", "normalized", "tight", "stages"):
+        if mode not in ("model", "fly_v3", "normalized_v3", "tight_v3", "stages"):
             raise ValueError("Unsupported preview mode.")
         adapter = ADAPTERS.get(request.form.get("model"))
         meta = adapter.metadata if adapter else {}
@@ -138,13 +138,13 @@ def input_preview():
             raise ValueError("Preview size must be between 32 and 1024.")
         points = wells[0]["points"]
         preprocessing = (
-            TIGHT
-            if mode == "tight"
-            else NORMALIZED
-            if mode == "normalized"
-            else ISOLATED
-            if mode == "fly"
-            else meta.get("preprocessing", TIGHT)  # default training input
+            TIGHT_V3
+            if mode == "tight_v3"
+            else NORMALIZED_V3
+            if mode == "normalized_v3"
+            else ISOLATED_V3
+            if mode == "fly_v3"
+            else meta.get("preprocessing", TIGHT_V3)  # default training input
         )
         stages_mode = mode == "stages"
         crop, mask = crop_well(image, points)
@@ -154,12 +154,12 @@ def input_preview():
             size, status = 200, "legacy_contrast_otsu"
         else:
             rgb, _ = crop_rgb(image, points, size, preprocessing)
-            if preprocessing == ISOLATED:
-                _, status = isolate(crop, mask)
-            if preprocessing == NORMALIZED:
-                _, status = normalize_fly(crop, mask)
-            if preprocessing == TIGHT:
-                _, status = tight_normalize(crop, mask)
+            if preprocessing == ISOLATED_V3:
+                _, status = isolate_v3(crop, mask)
+            if preprocessing == NORMALIZED_V3:
+                _, status = normalize_fly_v3(crop, mask)
+            if preprocessing == TIGHT_V3:
+                _, status = tight_normalize_v3(crop, mask)
             if mode == "model" and meta.get("architecture") == "sleap-rf":
                 pose_meta = json.loads(
                     (adapter.path.parent / "pose/pose.json").read_text()
@@ -179,9 +179,9 @@ def input_preview():
         before, _ = crop_rgb(image, points, size)
         if stages_mode:
             # Labeled strip of the whole non-ML pipeline ending at the model input.
-            isolated_rgb, _ = crop_rgb(image, points, size, ISOLATED)
-            tight_rgb, _ = crop_rgb(image, points, size, TIGHT)
-            labels = ["1 well crop", "2 isolated fly", "3 tight normalized fly", "4 model input"]
+            isolated_rgb, _ = crop_rgb(image, points, size, ISOLATED_V3)
+            tight_rgb, _ = crop_rgb(image, points, size, TIGHT_V3)
+            labels = ["1 well crop", "2 isolated fly (v3)", "3 tight normalized fly (v3)", "4 model input"]
             panels = []
             for label, panel in zip(
                 labels, [before, isolated_rgb, tight_rgb, rgb]
