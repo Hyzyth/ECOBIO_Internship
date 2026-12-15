@@ -138,6 +138,36 @@ class ExplainTests(unittest.TestCase):
             self.assertEqual(summary["architecture"], "temporal-cnn")
             self.assertIn("grad_cam_max", summary)
 
+    def test_deepethogram_explains_without_shape_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train_ds, test_ds = annotated_grid(root / "fixture")
+            out = root / "results"
+            from flyscope.training.comparison import main
+
+            main(
+                [
+                    "compare", "--train", str(train_ds), "--test", str(test_ds),
+                    "--architectures", "deepethogram", "--runs", "all-annotated-wells",
+                    "--cross-validation-folds", "2", "--epochs", "1",
+                    "--batch-size", "4", "--device", "cpu", "--output", str(out),
+                ]
+            )
+            checkpoint = out / "deepethogram" / "all-annotated-wells" / "fold-0"
+            annotation = sorted(
+                json.loads((test_ds / "annotations.json").read_text())["annotations"],
+                key=lambda a: a["id"],
+            )[0]["id"]
+            summary = explain(
+                checkpoint,
+                dataset=str(test_ds),
+                annotation=annotation,
+                output=str(root / "expl-de.png"),
+            )
+            self.assertEqual(summary["architecture"], "deepethogram")
+            self.assertIn("grad_cam_max", summary)
+            self.assertIn("prediction", summary)
+
     def test_dinov2_patch_heatmap_report(self):
         original = dinov2.build_backbone
         dinov2.build_backbone = lambda name="dinov2_vits14_reg", device="cpu", weights_path=None: TinyBackbone(
