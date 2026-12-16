@@ -71,6 +71,13 @@ def _fused_edge_map(gray):
     return fused.astype(np.float32)
 
 
+def _mask_overlay(base, mask):
+    """Red overlay of a binary mask on the image, for step inspection."""
+    out = base.copy()
+    out[mask] = (0.5 * out[mask] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
+    return out
+
+
 def _to_bgr(img):
     if img.ndim == 2:
         return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
@@ -155,8 +162,8 @@ def _isolate_v3(crop, mask, steps=None):
     membrane = (resid > t_membrane) & (edge > m_thin) & interior & near
     weak = strong | thin | membrane
     if steps is not None:
-        steps["05 body core seed"] = _to_bgr(seed.astype(np.uint8) * 255)
-        steps["06 weak layer (strong|thin|membrane)"] = _to_bgr(weak.astype(np.uint8) * 255)
+        steps["05 body core seed"] = _mask_overlay(crop, seed)
+        steps["06 weak layer (strong|thin|membrane)"] = _mask_overlay(crop, weak)
     region = seed.copy()
     for _ in range(30):
         grown = cv2.dilate(region.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -201,8 +208,8 @@ def _isolate_v3(crop, mask, steps=None):
     anchor = set(np.unique(labels3[seed]).tolist()) - {0}
     keep = np.isin(labels3, list(anchor))
     if steps is not None:
-        steps["07 grown mask (hysteresis)"] = _to_bgr(region.astype(np.uint8) * 255)
-        steps["08 edge-trimmed + closed mask"] = _to_bgr(keep.astype(np.uint8) * 255)
+        steps["07 grown mask (hysteresis)"] = _mask_overlay(crop, region)
+        steps["08 edge-trimmed + closed mask"] = _mask_overlay(crop, keep)
     if keep.sum() < 25:
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
     result = np.full_like(crop, 255)
