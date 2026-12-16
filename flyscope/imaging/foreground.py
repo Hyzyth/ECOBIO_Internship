@@ -106,17 +106,28 @@ def _isolate_v3(crop, mask, steps=None):
     otsu_t, _ = cv2.threshold(
         np.clip(r_in, 0, 255).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
-    # Otsu alone lands too low when the fly covers a small share of the crop;
-    # the darkest few percent are the body core in every case. The absolute
-    # floor keeps flat/empty wells from thresholding numerical noise.
-    core_t = max(otsu_t, np.percentile(r_in, 95), 6.0)
+    # Otsu alone: a shadow smudge can be darker than the fly, so a p95 cutoff
+    # can exclude the fly from the core entirely. The absolute floor keeps
+    # flat/empty wells from thresholding numerical noise.
+    core_t = max(otsu_t, 6.0)
     core = (resid >= core_t) & interior
     n, labels, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     if n < 2:
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
-    # Seed on the largest compact core component: a thin scratch across the
-    # glass can out-area the body but has a low extent and must not win.
-    candidates = [
+    # The fly is an interior object: rim/shadow crescents touch the crop border.
+    # Prefer core components that do not touch the border; fall back to all.
+    height0, width0 = gray.shape
+    border_labels = set(np.unique(np.concatenate([
+        labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]
+    ])).tolist()) - {0}
+    interior_ids = [
+        i
+        for i in range(1, n)
+        if stats[i, cv2.CC_STAT_AREA] >= 20
+        and stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3]) > 0.25
+        and i not in border_labels
+    ]
+    candidates = interior_ids or [
         i
         for i in range(1, n)
         if stats[i, cv2.CC_STAT_AREA] >= 20
@@ -128,8 +139,8 @@ def _isolate_v3(crop, mask, steps=None):
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
 
     def score(i):
-        # Darkest compact component wins: a smudge can be bigger than the
-        # fly but is shallower; the fly is the darkest object in the well.
+        # Darkest compact interior component wins: a smudge can be bigger or
+        # darker, but the fly is the darkest compact object inside the well.
         extent = stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3])
         depth = float(np.median(resid[labels == i]))
         return stats[i, cv2.CC_STAT_AREA] * min(extent, 1.0) ** 2 * depth
