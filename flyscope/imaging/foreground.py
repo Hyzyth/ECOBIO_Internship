@@ -190,7 +190,7 @@ def _isolate_v3(crop, mask, steps=None):
             if best_area is None or area < best_area:
                 best_contour, best_area = c, area
         if best_contour is not None:
-            inside = np.zeros_like(keep)
+            inside = np.zeros(keep.shape, np.uint8)
             cv2.drawContours(inside, [best_contour], -1, 1, -1)
             keep = (keep & ((resid > 0.35 * body_level) | edge_band | thin)) | (keep & inside.astype(bool))
     keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
