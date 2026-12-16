@@ -1,17 +1,20 @@
 """Deterministic fly isolation (v3). Source images are never modified.
 
-Pipeline: Gaussian smoothing to suppress noise -> fused multi-detector edges
-(Sobel, Prewitt, Roberts, Canny, DoG/LoG proxy) -> black-hat residual as the
-darkness prior -> compact body-core seed -> hysteresis growth (strong /
-thin / membrane layers) -> edge-localized boundary trim -> 3x3 closing.
-Ambiguous/empty crops retain the well rather than silently erasing a possible
-animal.
+Pipeline (per well crop): Gaussian smoothing -> LAB black-hat darkness + brownness
+core -> Canny edges as a barrier -> flood-fill background from the rim (shadow
+cannot cross an edge) -> rim-reflection cleanup + largest blob -> thin-line leg
+detection (small-kernel black-hat + hysteresis) -> iterative halo peel that stops
+at edges -> pale-patch removal -> targeted thin-and-pale erosion -> leg
+reattachment along darkest paths -> keep the main blob. Ambiguous/empty crops
+retain the well rather than silently erasing a possible animal.
 """
 
 from collections import OrderedDict
 
 import cv2
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
 
 MASKED = "masked-rgb-square-white-0-1-v1"
 ISOLATED_V3 = "masked-fly-residual-hysteresis-rgb-square-white-0-1-v3"
@@ -19,63 +22,93 @@ NORMALIZED_V3 = "masked-fly-residual-normalized-white-rgb-v3"
 TIGHT_V3 = "masked-fly-residual-tight-normalized-white-rgb-v3"
 PREPROCESSINGS = (MASKED, ISOLATED_V3, NORMALIZED_V3, TIGHT_V3)
 
-
-def _gaussian_smooth(gray, scale=48.0):
-    """Noise-suppressing smoothing before any edge detection."""
-    sigma = max(1.5, min(gray.shape) / scale)
-    return cv2.GaussianBlur(gray, (0, 0), sigma)
-
-
-def _background_residual(gray):
-    """Black-hat residual: how much darker each pixel is than its bright surround.
-
-    The closing kernel spans the whole well, so the entire fly (body, wings,
-    legs) registers as a dark object while broad well shading stays near zero.
-    """
-    h, w = gray.shape
-    k = max(9, int(min(h, w) * 0.9) | 1)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    return cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel).astype(np.float32) - gray.astype(np.float32)
-
-
-def _fused_edge_map(gray):
-    """Fused multi-scale, multi-detector edge strength.
-
-    Sobel, Prewitt, Roberts, Canny and |DoG| (LoG proxy) are computed on two
-    Gaussian scales: a light one keeps 1px legs/antennae alive, a heavier one
-    suppresses speckle noise before detection. Each map is normalized by
-    its own 99th percentile and fused by max, so no single detector's blind
-    spot drops a real edge. Canny provides non-maximum-localized (thin) edges.
-    """
-    fused = None
-    for scale in (96.0, 48.0):
-        smooth = _gaussian_smooth(gray, scale)
-        sobel = np.hypot(
-            cv2.Sobel(smooth, cv2.CV_32F, 1, 0, 3), cv2.Sobel(smooth, cv2.CV_32F, 0, 1, 3)
-        )
-        prewitt = np.hypot(
-            cv2.filter2D(smooth, cv2.CV_32F, np.array([[1, 0, -1]] * 3, np.float32)),
-            cv2.filter2D(smooth, cv2.CV_32F, np.array([[1, 1, 1], [0, 0, 0], [-1, -1, -1]], np.float32)),
-        )
-        roberts = np.hypot(
-            cv2.filter2D(smooth, cv2.CV_32F, np.array([[1, 0], [0, -1]], np.float32)),
-            cv2.filter2D(smooth, cv2.CV_32F, np.array([[0, 1], [-1, 0]], np.float32)),
-        )
-        med = float(np.median(smooth))
-        canny = cv2.Canny(smooth, max(10.0, med * 0.66), max(20.0, med * 1.33)).astype(np.float32)
-        sigma = max(1.5, min(smooth.shape) / scale)
-        dog = np.abs(cv2.GaussianBlur(smooth, (0, 0), sigma * 1.6) - smooth)
-        for m in (sobel, prewitt, roberts, canny * float(np.percentile(sobel, 99) or 1.0), dog):
-            norm = m / (np.percentile(m, 99) or 1.0)
-            fused = norm if fused is None else np.maximum(fused, norm)
-    return fused.astype(np.float32)
+# Tunables are in pixels for ~260x180 well crops; size-dependent ones scale.
+P = dict(
+    sigma=0.7,
+    rim_frac=0.87,
+    core_dark=50,
+    core_chroma=14,
+    canny=(20, 55),
+    close=5,
+    edge_margin=4,
+    leg_low=7,
+    leg_high=18,
+    peel=8,
+    peel_dark=22,
+    peel_chroma=8,
+    patch_dark=10,
+    thin_dark=30,
+    bridge_gap=14,
+    bridge_dark=5,
+    rim_width=10,
+)
 
 
-def _mask_overlay(base, mask):
-    """Red overlay of a binary mask on the image, for step inspection."""
-    out = base.copy()
-    out[mask] = (0.5 * out[mask] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
-    return out
+def _disk(k):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(k), int(k)))
+
+
+def _hysteresis(img, low, high):
+    """Hysteresis threshold: weak pixels kept only if connected to a strong one."""
+    strong = img > high
+    if not strong.any():
+        return strong
+    n, lbl = cv2.connectedComponents(strong.astype(np.uint8), connectivity=8)
+    keep = np.unique(lbl[(img > low) & (lbl > 0)])
+    return np.isin(lbl, keep)
+
+
+def _route_dark(cost, start, end):
+    """Shortest path on the 8-connected grid with edge weight = euclidean step x cost."""
+    h, w = cost.shape
+    flat = cost.ravel()
+    idx = np.arange(h * w).reshape(h, w)
+    rows, cols, data = [], [], []
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dx == 0 and dy == 0:
+                continue
+            step = np.hypot(dx, dy)
+            src = idx[max(0, -dy) : h - max(0, dy), max(0, -dx) : w - max(0, dx)]
+            dst = idx[max(0, dy) : h - max(0, -dy), max(0, dx) : w - max(0, -dx)]
+            rows.append(src.ravel())
+            cols.append(dst.ravel())
+            data.append((flat[src.ravel()] + flat[dst.ravel()]) * 0.5 * step)
+    graph = csr_matrix((np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))), shape=(h * w, h * w))
+    dist, prev = dijkstra(graph, indices=idx[start], return_predecessors=True)
+    path = [idx[end]]
+    cur = idx[end]
+    while cur != idx[start] and prev[cur] >= 0:
+        cur = prev[cur]
+        path.append(cur)
+    path = np.array(path)
+    path = np.c_[path // w, path % w]
+    return path
+
+
+def _well_disk(mask, gray):
+    """The vial disk. Only auto-detect when there is a dark surround around a
+    bright well; otherwise the given mask already is the well."""
+    if (mask > 0).mean() < 0.8:
+        return mask > 0
+    if not (np.percentile(gray, 10) < 60 and np.percentile(gray, 90) > 120):
+        return mask > 0
+    _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(bw)
+    if n < 2:
+        return mask > 0
+    disk = (labels == max(range(1, n), key=lambda i: stats[i, 4])).astype(np.uint8)
+    contours, _ = cv2.findContours(disk, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    out = np.zeros(mask.shape, np.uint8)
+    cv2.drawContours(out, [max(contours, key=cv2.contourArea)], -1, 1, -1)
+    return out > 0
+
+
+def _inner_region(vial):
+    ys, xs = np.nonzero(vial)
+    centre = (int(round(xs.mean())), int(round(ys.mean())))
+    radius = int(np.sqrt(vial.sum() / np.pi) * P["rim_frac"])
+    return cv2.circle(np.zeros_like(vial, dtype=np.uint8), centre, radius, 1, -1).astype(bool)
 
 
 def _to_bgr(img):
@@ -84,167 +117,141 @@ def _to_bgr(img):
     return img
 
 
+def _mask_overlay(base, mask):
+    out = base.copy()
+    out[mask] = (0.5 * out[mask] + 0.5 * np.array([0, 0, 255])).astype(np.uint8)
+    return out
+
+
 def isolate_v3(crop, mask):
-    """Residual + fused-edge hysteresis isolation: keep only the fly on white."""
+    """Isolate the fly on white (v3 flood/barrier pipeline)."""
     result, status, _, _, _ = _isolate_v3(crop, mask)
     return result, status
 
 
 def _isolate_v3(crop, mask, steps=None):
-    gray0 = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    # Exclude the near-black surround that a bounding-square well polygon can
-    # include; it saturates the residual/edge statistics. The well interior
-    # and the fly are both brighter than this floor.
-    interior = (mask > 0) & (gray0 > 8)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    resid = _background_residual(gray)
-    edge = _fused_edge_map(gray)
-    r_in = resid[interior]
-    e_in = edge[interior]
+    vial = _well_disk(mask, gray)
+    roi = _inner_region(vial)
+    if roi.sum() < 100:
+        return crop.copy(), "no_reliable_foreground", None, None, None
+    h, w = gray.shape
+    bg_kernel = max(21, int(min(h, w) * 0.23) | 1)
+
+    # 1. Smooth; fill outside the vial with the interior median so the outer
+    #    edge of the frame does not create a fake contour.
+    filled = crop.copy()
+    filled[~vial] = np.median(crop[vial], axis=0)
+    smooth = cv2.GaussianBlur(filled, (0, 0), P["sigma"])
+    lab = cv2.cvtColor(smooth, cv2.COLOR_BGR2LAB).astype(np.float32)
+    L, b = lab[..., 0], lab[..., 2]
+
+    # 2. Core: surely-fly pixels - dark against the local background or brown.
+    dark = cv2.morphologyEx(L, cv2.MORPH_BLACKHAT, _disk(bg_kernel))
+    chroma = np.clip(b - np.median(b[roi]), 0, None)
+    dark[~roi] = 0
+    chroma[~roi] = 0
+    core = (dark > P["core_dark"]) | (chroma > P["core_chroma"])
+    if core.sum() < 25:
+        return crop.copy(), "no_reliable_foreground", None, dark, P["core_dark"]
+
+    # 3. Canny edges inside the rim band act as the barrier.
+    inside = cv2.erode(roi.astype(np.uint8), _disk(2 * P["edge_margin"] + 1)) > 0
+    edges = (cv2.Canny(cv2.cvtColor(smooth, cv2.COLOR_BGR2GRAY), *P["canny"], L2gradient=True) > 0) & inside
+
+    # 4. Barrier: edges + core, closed so the outline has no small gaps.
+    barrier = cv2.morphologyEx((edges | core).astype(np.uint8), cv2.MORPH_CLOSE, _disk(P["close"]))
+
+    # 5. Flood from the rim: pixels reachable without crossing a barrier are
+    #    background, however much the shadow darkens them.
+    _, lbl = cv2.connectedComponents((barrier == 0).astype(np.uint8), connectivity=4)
+    outside = cv2.dilate((~roi).astype(np.uint8), _disk(5)) > 0
+    background = np.isin(lbl, np.unique(lbl[outside & (lbl > 0)]))
+    filled_shape = (~background & roi).astype(np.uint8)
+
+    # 6. Remove thin reflections along the rim, keep the largest blob.
+    band = cv2.erode(roi.astype(np.uint8), _disk(2 * P["rim_width"] + 1)) == 0
+    thick = cv2.morphologyEx(filled_shape, cv2.MORPH_OPEN, _disk(5))
+    cleaned = np.where(band, thick, filled_shape).astype(np.uint8)
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(cleaned, connectivity=8)
+    fly = np.zeros_like(cleaned)
+    if n > 1:
+        fly = (lbl == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])).astype(np.uint8)
+    body = fly.copy()
+
+    # 7. Legs: small-kernel black-hat responds to thin dark lines, not shadow.
+    thin = cv2.morphologyEx(L, cv2.MORPH_BLACKHAT, _disk(7))
+    thin[~roi] = 0
+    legs = _hysteresis(thin, P["leg_low"], P["leg_high"]) & roi
+
+    # 8. Peel the halo: from outside, eat pale edge-free pixels, stop at edges.
+    pale = ~edges & (dark < P["peel_dark"]) & (chroma < P["peel_chroma"]) & ~legs
+    gone = body == 0
+    for _ in range(P["peel"]):
+        gone |= (cv2.dilate(gone.astype(np.uint8), _disk(3)) > 0) & pale
+    fly = (~gone | legs).astype(np.uint8)
+
+    # 9. Remove pale patches boxed in by edges (e.g. between head and leg).
+    n, lbl = cv2.connectedComponents((fly.astype(bool) & ~edges & ~legs).astype(np.uint8), connectivity=4)
+    for i in range(1, n):
+        part = lbl == i
+        if np.median(dark[part]) < P["patch_dark"] and np.median(chroma[part]) < P["peel_chroma"]:
+            fly[part] = 0
+
+    # 10. Targeted erosion: remove only what is BOTH thin and pale.
+    wide = cv2.morphologyEx(fly, cv2.MORPH_OPEN, _disk(3))
+    fly[(wide == 0) & (dark < P["thin_dark"]) & ~core] = 0
+
+    # 11. Reattach split leg pieces along the darkest path, if it follows a line.
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(fly)
+    if n > 2:
+        main = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        from scipy.ndimage import distance_transform_edt
+
+        dist, near_idx = distance_transform_edt(lbl != main, return_indices=True)
+        for i in range(1, n):
+            if i == main or stats[i, cv2.CC_STAT_AREA] <= 8:
+                continue
+            ys, xs = np.nonzero(lbl == i)
+            k = int(np.argmin(dist[ys, xs]))
+            if dist[ys[k], xs[k]] > P["bridge_gap"]:
+                continue
+            start = (int(ys[k]), int(xs[k]))
+            end = (int(near_idx[0][start]), int(near_idx[1][start]))
+            path = _route_dark(1.0 / (1.0 + thin), start, end)
+            if thin[tuple(path.T)].mean() >= P["bridge_dark"]:
+                bridge = np.zeros_like(fly)
+                bridge[tuple(path.T)] = 1
+                fly |= cv2.dilate(bridge, _disk(3))
+
+    # 12. Keep the main blob and pieces close to it.
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(fly, connectivity=8)
+    if n > 1:
+        main = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        near = cv2.dilate((lbl == main).astype(np.uint8), _disk(7)) > 0
+        keep_ids = [i for i in np.unique(lbl[near]) if i and stats[i, cv2.CC_STAT_AREA] > 8]
+        fly = np.isin(lbl, keep_ids).astype(np.uint8)
+    keep = fly > 0
+    if keep.sum() < 25:
+        return crop.copy(), "no_reliable_foreground", None, dark, P["core_dark"]
+
     if steps is not None:
         steps["01 raw crop"] = crop.copy()
-        steps["02 gaussian smooth x2 (input to fused edges)"] = _to_bgr(_gaussian_smooth(gray, 48.0))
-        steps["03 background residual (black-hat, on RAW gray)"] = _to_bgr(resid * 4)
-        steps["04 fused edges sobel+prewitt+roberts+canny+dog (from step 02 scales)"] = _to_bgr(edge * 255 / max(1.0, np.percentile(e_in, 99)))
-    otsu_t, _ = cv2.threshold(
-        np.clip(r_in, 0, 255).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-    # Otsu alone: a shadow smudge can be darker than the fly, so a p95 cutoff
-    # can exclude the fly from the core entirely. The absolute floor keeps
-    # flat/empty wells from thresholding numerical noise.
-    core_t = max(otsu_t, 6.0)
-    core = (resid >= core_t) & interior
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8))
-    if n < 2:
-        return crop.copy(), "no_reliable_foreground", None, resid, core_t
-    # The fly is an interior object: rim/shadow crescents touch the crop border.
-    # Prefer core components that do not touch the border; fall back to all.
-    height0, width0 = gray.shape
-    border_labels = set(np.unique(np.concatenate([
-        labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]
-    ])).tolist()) - {0}
-    interior_ids = [
-        i
-        for i in range(1, n)
-        if stats[i, cv2.CC_STAT_AREA] >= 20
-        and stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3]) > 0.25
-        and i not in border_labels
-    ]
-    candidates = interior_ids or [
-        i
-        for i in range(1, n)
-        if stats[i, cv2.CC_STAT_AREA] >= 20
-        and stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3]) > 0.25
-    ]
-    if not candidates:
-        candidates = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 20]
-    if not candidates:
-        return crop.copy(), "no_reliable_foreground", None, resid, core_t
-
-    def score(i):
-        # Darkest compact interior component wins: a smudge can be bigger or
-        # darker, but the fly is the darkest compact object inside the well.
-        extent = stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3])
-        depth = float(np.median(resid[labels == i]))
-        return stats[i, cv2.CC_STAT_AREA] * min(extent, 1.0) ** 2 * depth
-
-    best = max(candidates, key=score)
-    seed = labels == best
-    seed_area = int(seed.sum())
-    # Thresholds are relative to the body's own darkness, not to the core
-    # cutoff, so a small fly does not lower them into the shading range.
-    body_level = float(np.median(resid[seed]))
-    t_strong = max(0.45 * body_level, np.percentile(r_in, 82))
-    t_membrane = max(0.15 * body_level, np.percentile(r_in, 70))
-    t_thin = max(0.07 * body_level, np.percentile(r_in, 60))
-    t_blob = max(0.2 * body_level, np.percentile(r_in, 75))
-    # Absolute floors (relative to the edge map's own p99) stop near-zero
-    # noise from counting as an edge and chaining the growth into smudges.
-    m_strong = max(np.percentile(e_in, 95), 0.35 * np.percentile(e_in, 99))
-    m_thin = max(np.percentile(e_in, 75), 0.08 * np.percentile(e_in, 99))
-    local_mean = cv2.boxFilter(resid, -1, (7, 7), normalize=True)
-    height, width = gray.shape
-    near_k = max(3, int(min(height, width) * 0.2) | 1)
-    near = cv2.dilate(seed.astype(np.uint8), np.ones((near_k, near_k), np.uint8)) > 0
-    # Dark residual grows freely (the fly is dark); strong EDGES only near
-    # the seed, otherwise rim/smudge edges flood the growth.
-    strong = ((resid > t_strong) | ((edge > m_strong) & near)) & interior
-    # Faint but locally edged pixels trace thin legs/antennae; the residual
-    # floor and the local-mean guard keep smooth blobs (smudges, shadow)
-    # from qualifying.
-    thin = ((resid > t_thin) & (edge > m_thin) & (local_mean < t_blob)) & interior
-    # Faint membrane (translucent wings) near the body, but only where locally
-    # edged, so broad shadow/smudge areas do not flood in.
-    membrane = (resid > t_membrane) & (edge > m_thin) & interior & near
-    weak = strong | thin | membrane
-    if steps is not None:
-        steps["05 body core seed"] = _mask_overlay(crop, seed)
-        steps["06 weak layer (strong|thin|membrane)"] = _mask_overlay(crop, weak)
-    region = seed.copy()
-    for _ in range(30):
-        grown = cv2.dilate(region.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        new = region | (weak & grown & interior)
-        if (new == region).all() or new.sum() > 4.0 * seed_area:
-            break
-        region = new
-    n2, labels2, _, _ = cv2.connectedComponentsWithStats(region.astype(np.uint8))
-    anchor = set(np.unique(labels2[seed]).tolist()) - {0}
-    keep = np.isin(labels2, list(anchor)) & interior
-    # Edge-localized trim: the silhouette must end on an edge or stay dark.
-    # Additionally, if the strong edges close a contour around the body,
-    # keep everything inside it (faint wing interiors have no edge of their
-    # own) while excluding dark smudges outside that contour.
-    # Trim priority is the EDGES, not the darkness: wing membrane has a
-    # distinct edge to the background and must survive; gradual shadow has no
-    # edge and must be dropped even though its residual is moderate.
-    m_trim = max(np.percentile(e_in, 95), 0.2 * np.percentile(e_in, 99))
-    edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    # The well rim is a strong edge ring at the interior border; never let it
-    # anchor the mask. The fly is well inside the well.
-    rim_band = cv2.dilate((interior.astype(np.uint8) ^ cv2.erode(interior.astype(np.uint8), np.ones((9, 9), np.uint8))).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    edge_band &= ~rim_band
-    keep = keep & ((resid > t_strong) | edge_band | thin)
-    # Conditional fringe trim: drop only outer-boundary pixels that are barely
-    # darker than the well (the gray halo). Dark boundary pixels (body edge,
-    # legs) survive, so this never eats appendages.
-    boundary = keep & ~cv2.erode(keep.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    keep = keep & ~(boundary & (resid < 0.25 * body_level))
-    walls = cv2.dilate((edge > m_trim).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2)
-    contours, _ = cv2.findContours(walls, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    sy, sx = np.nonzero(seed)
-    if len(sx):
-        px, py = int(sx[0]), int(sy[0])
-        best_contour = None
-        best_area = None
-        for c in contours:
-            if cv2.pointPolygonTest(c, (px, py), False) < 0:
-                continue
-            area = cv2.contourArea(c)
-            if area > 6.0 * max(1.0, keep.sum()) or area > 0.25 * interior.sum():
-                continue
-            if best_area is None or area < best_area:
-                best_contour, best_area = c, area
-        if best_contour is not None:
-            inside = np.zeros(keep.shape, np.uint8)
-            cv2.drawContours(inside, [best_contour], -1, 1, -1)
-            keep = (keep & ((resid > 0.35 * body_level) | edge_band | thin)) | (keep & inside.astype(bool))
-    keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
-    keep &= interior
-    # Re-anchor after the trim: it can sever thin connections, so keep only
-    # components still attached to the body seed.
-    n3, labels3, _, _ = cv2.connectedComponentsWithStats(keep.astype(np.uint8))
-    anchor = set(np.unique(labels3[seed]).tolist()) - {0}
-    keep = np.isin(labels3, list(anchor))
-    if steps is not None:
-        steps["07 grown mask (hysteresis)"] = _mask_overlay(crop, region)
-        steps["08 edge-trimmed + closed mask"] = _mask_overlay(crop, keep)
-    if keep.sum() < 25:
-        return crop.copy(), "no_reliable_foreground", None, resid, core_t
+        steps["02 vial interior"] = _to_bgr(roi.astype(np.uint8) * 255)
+        steps["03 gaussian smooth"] = smooth.copy()
+        steps["04 darkness (black-hat)"] = _to_bgr(dark)
+        steps["05 brownness (LAB b*)"] = _to_bgr(chroma * 8)
+        steps["06 core (dark or brown)"] = _mask_overlay(crop, core)
+        steps["07 canny edges (barrier)"] = _mask_overlay(crop, edges)
+        steps["08 flooded background"] = _mask_overlay(crop, background)
+        steps["09 body blob (rim cleaned)"] = _mask_overlay(crop, body)
+        steps["10 thin lines (legs)"] = _mask_overlay(crop, legs)
+        steps["11 final mask (peel+patch+bridge)"] = _mask_overlay(crop, keep)
     result = np.full_like(crop, 255)
     result[keep] = crop[keep]
     if steps is not None:
-        steps["09 isolated fly on white"] = result.copy()
-    return result, "isolated_v3", keep, resid, core_t
+        steps["12 isolated fly on white"] = result.copy()
+    return result, "isolated_v3", keep, dark, float(P["core_dark"])
 
 
 def _body_angle(keep, resid, core_t):
@@ -295,7 +302,7 @@ def normalize_fly_v3(crop, mask, steps=None):
     out = np.clip(result.astype(np.float32) * ratio[..., None], 0, 255).astype(np.uint8)
     out[~fly] = 255
     if steps is not None:
-        steps["10 contrast stretch (clipped global)"] = out.copy()
+        steps["13 contrast stretch (clipped global)"] = out.copy()
     angle = _body_angle(keep, resid, core_t)
     height, width = out.shape[:2]
     matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1.0)
@@ -311,7 +318,7 @@ def normalize_fly_v3(crop, mask, steps=None):
             rotated = cv2.warpAffine(rotated, matrix, (width, height), borderValue=(255, 255, 255))
     rotated[~interior] = 255
     if steps is not None:
-        steps["11 rotated horizontal (body axis)"] = rotated.copy()
+        steps["14 rotated horizontal (body axis)"] = rotated.copy()
     return rotated, "normalized_v3"
 
 
@@ -336,7 +343,7 @@ def tight_normalize_v3(crop, mask, steps=None):
         sy0:sy1, sx0:sx1
     ]
     if steps is not None:
-        steps["12 tight square crop (model input)"] = out.copy()
+        steps["15 tight square crop (model input)"] = out.copy()
     return out, "tight_normalized_v3"
 
 
