@@ -195,13 +195,16 @@ def _isolate_v3(crop, mask, steps=None):
     # Additionally, if the strong edges close a contour around the body,
     # keep everything inside it (faint wing interiors have no edge of their
     # own) while excluding dark smudges outside that contour.
-    m_trim = max(np.percentile(e_in, 85), 0.2 * np.percentile(e_in, 99))
+    # Trim priority is the EDGES, not the darkness: wing membrane has a
+    # distinct edge to the background and must survive; gradual shadow has no
+    # edge and must be dropped even though its residual is moderate.
+    m_trim = max(np.percentile(e_in, 95), 0.2 * np.percentile(e_in, 99))
     edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     # The well rim is a strong edge ring at the interior border; never let it
     # anchor the mask. The fly is well inside the well.
     rim_band = cv2.dilate((interior.astype(np.uint8) ^ cv2.erode(interior.astype(np.uint8), np.ones((9, 9), np.uint8))).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     edge_band &= ~rim_band
-    keep = keep & ((resid > 0.35 * body_level) | edge_band | thin)
+    keep = keep & ((resid > t_strong) | edge_band | thin)
     # Conditional fringe trim: drop only outer-boundary pixels that are barely
     # darker than the well (the gray halo). Dark boundary pixels (body edge,
     # legs) survive, so this never eats appendages.
