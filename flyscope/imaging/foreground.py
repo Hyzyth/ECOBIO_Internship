@@ -163,7 +163,9 @@ def _isolate_v3(crop, mask, steps=None):
     height, width = gray.shape
     near_k = max(3, int(min(height, width) * 0.2) | 1)
     near = cv2.dilate(seed.astype(np.uint8), np.ones((near_k, near_k), np.uint8)) > 0
-    strong = ((resid > t_strong) | (edge > m_strong)) & interior
+    # Dark residual grows freely (the fly is dark); strong EDGES only near
+    # the seed, otherwise rim/smudge edges flood the growth.
+    strong = ((resid > t_strong) | ((edge > m_strong) & near)) & interior
     # Faint but locally edged pixels trace thin legs/antennae; the residual
     # floor and the local-mean guard keep smooth blobs (smudges, shadow)
     # from qualifying.
