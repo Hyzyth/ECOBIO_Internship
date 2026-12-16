@@ -58,14 +58,24 @@ def main():
     def file_safe(name):
         return re.sub(r'[^A-Za-z0-9_.-]+', "_", name).strip("_")
 
+    def fit_label(text, width, font, scale, thickness):
+        """Truncate with an ellipsis so the label never exceeds the tile width."""
+        if cv2.getTextSize(text, font, scale, thickness)[0][0] <= width - 8:
+            return text
+        while text and cv2.getTextSize(text + "...", font, scale, thickness)[0][0] > width - 8:
+            text = text[:-1]
+        return text + "..."
+
+    bar_h, font, fscale, fthick = 26, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1
     tiles = []
     for i, (name, img) in enumerate(steps.items()):
         (out / f"{i:02d}-{file_safe(name.split(' ', 1)[1])}.png").write_bytes(
             cv2.imencode(".png", img)[1].tobytes()
         )
         tile = cv2.resize(img, (args.tile, args.tile))
-        bar = np.full((22, args.tile, 3), 255, np.uint8)
-        cv2.putText(bar, name, (4, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1, cv2.LINE_AA)
+        bar = np.full((bar_h, args.tile, 3), 255, np.uint8)
+        label = fit_label(name, args.tile, font, fscale, fthick)
+        cv2.putText(bar, label, (4, bar_h - 8), font, fscale, (0, 0, 0), fthick, cv2.LINE_AA)
         tiles.append(np.concatenate([bar, tile], axis=0))
     cols = min(4, len(tiles))
     rows = [np.concatenate(tiles[i : i + cols], axis=1) for i in range(0, len(tiles), cols)]
