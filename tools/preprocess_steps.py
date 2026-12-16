@@ -45,9 +45,14 @@ def main():
     if out.exists():
         p.error("Use a new output directory.")
     out.mkdir(parents=True)
+    import re
+
+    def file_safe(name):
+        return re.sub(r'[^A-Za-z0-9_.-]+', "_", name).strip("_")
+
     tiles = []
     for i, (name, img) in enumerate(steps.items()):
-        (out / f"{i:02d}-{name.split(' ', 1)[1].replace(' ', '_').replace('/', '-')}.png").write_bytes(
+        (out / f"{i:02d}-{file_safe(name.split(' ', 1)[1])}.png").write_bytes(
             cv2.imencode(".png", img)[1].tobytes()
         )
         tile = cv2.resize(img, (args.tile, args.tile))
