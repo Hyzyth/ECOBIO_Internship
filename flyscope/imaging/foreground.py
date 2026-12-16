@@ -97,16 +97,15 @@ def _isolate_v3(crop, mask, steps=None):
     # and the fly are both brighter than this floor.
     interior = (mask > 0) & (gray0 > 8)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    smooth = _gaussian_smooth(gray)
     resid = _background_residual(gray)
     edge = _fused_edge_map(gray)
     r_in = resid[interior]
     e_in = edge[interior]
     if steps is not None:
         steps["01 raw crop"] = crop.copy()
-        steps["02 gaussian smooth"] = _to_bgr(smooth)
-        steps["03 background residual (black-hat)"] = _to_bgr(resid * 4)
-        steps["04 fused edges (sobel/prewitt/roberts/canny/dog)"] = _to_bgr(edge * 255 / max(1.0, np.percentile(e_in, 99)))
+        steps["02 gaussian smooth x2 (input to fused edges)"] = _to_bgr(_gaussian_smooth(gray, 48.0))
+        steps["03 background residual (black-hat, on RAW gray)"] = _to_bgr(resid * 4)
+        steps["04 fused edges sobel+prewitt+roberts+canny+dog (from step 02 scales)"] = _to_bgr(edge * 255 / max(1.0, np.percentile(e_in, 99)))
     otsu_t, _ = cv2.threshold(
         np.clip(r_in, 0, 255).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
