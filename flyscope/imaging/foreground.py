@@ -167,11 +167,32 @@ def _isolate_v3(crop, mask, steps=None):
     n2, labels2, _, _ = cv2.connectedComponentsWithStats(region.astype(np.uint8))
     anchor = set(np.unique(labels2[seed]).tolist()) - {0}
     keep = np.isin(labels2, list(anchor)) & interior
-    # Edge-localized trim: the silhouette must end on a strong edge or stay
-    # dark; the moderate-residual band just outside the fly edge is dropped.
+    # Edge-localized trim: the silhouette must end on an edge or stay dark.
+    # Additionally, if the strong edges close a contour around the body,
+    # keep everything inside it (faint wing interiors have no edge of their
+    # own) while excluding dark smudges outside that contour.
     m_trim = max(np.percentile(e_in, 85), 0.2 * np.percentile(e_in, 99))
     edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     keep = keep & ((resid > 0.35 * body_level) | edge_band | thin)
+    walls = cv2.dilate((edge > m_trim).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2)
+    contours, _ = cv2.findContours(walls, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    sy, sx = np.nonzero(seed)
+    if len(sx):
+        px, py = int(sx[0]), int(sy[0])
+        best_contour = None
+        best_area = None
+        for c in contours:
+            if cv2.pointPolygonTest(c, (px, py), False) < 0:
+                continue
+            area = cv2.contourArea(c)
+            if area > 6.0 * max(1.0, keep.sum()) or area > 0.25 * interior.sum():
+                continue
+            if best_area is None or area < best_area:
+                best_contour, best_area = c, area
+        if best_contour is not None:
+            inside = np.zeros_like(keep)
+            cv2.drawContours(inside, [best_contour], -1, 1, -1)
+            keep = (keep & ((resid > 0.35 * body_level) | edge_band | thin)) | (keep & inside.astype(bool))
     keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
     keep &= interior
     # Re-anchor after the trim: it can sever thin connections, so keep only
