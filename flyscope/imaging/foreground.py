@@ -35,14 +35,16 @@ def _gradient_magnitude(gray, sigma=1.2):
 
 
 def isolate_v3(crop, mask):
-    """Residual + hysteresis isolation: keep only the fly on white.
+    """Residual + two-level hysteresis isolation: keep only the fly on white.
 
     A black-hat residual (closing minus image, kernel spanning the well)
-    separates the dark fly from smooth well shading; Otsu on the residual
-    picks the strong body core, then a weak layer (moderately dark residual
-    OR strong Sobel edge) is geodesically grown from that core so faint
-    wings and thin legs stay attached while detached dust and shading do not.
-    Falls back to the raw crop when no reliable foreground exists.
+    separates the dark fly from smooth well shading; Otsu/p95 picks the strong
+    body core. A strong weak layer (moderately dark residual OR strong Sobel
+    edge) is geodesically grown from the core so thin legs and wing outlines
+    stay attached; a fainter membrane layer is accepted only near the body so
+    translucent wings are kept without flooding the surrounding shadow. A
+    3x3 closing (never opening/dilation, which would eat legs) smooths the
+    silhouette. Falls back to the raw crop when no reliable foreground exists.
     """
     result, status, _, _, _ = _isolate_v3(crop, mask)
     return result, status
@@ -64,26 +66,58 @@ def _isolate_v3(crop, mask):
     n, labels, stats, _ = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     if n < 2:
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
-    best = max(range(1, n), key=lambda i: stats[i, cv2.CC_STAT_AREA])
-    if stats[best, cv2.CC_STAT_AREA] < 20:
+    # Seed on the largest compact core component: a thin scratch across the
+    # glass can out-area the body but has a low extent and must not win.
+    candidates = [
+        i
+        for i in range(1, n)
+        if stats[i, cv2.CC_STAT_AREA] >= 20
+        and stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3]) > 0.25
+    ]
+    if not candidates:
+        candidates = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 20]
+    if not candidates:
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
+
+    def compactness(i):
+        extent = stats[i, cv2.CC_STAT_AREA] / max(1, stats[i, 2] * stats[i, 3])
+        return stats[i, cv2.CC_STAT_AREA] * min(extent, 1.0) ** 2
+
+    best = max(candidates, key=compactness)
     seed = labels == best
     seed_area = int(seed.sum())
-    t_low = max(0.45 * core_t, np.percentile(r_in, 80))
+    # Thresholds are relative to the body's own darkness, not to the core
+    # cutoff, so a small fly does not lower them into the shading range.
+    body_level = float(np.median(resid[seed]))
+    t_strong = max(0.45 * body_level, np.percentile(r_in, 82))
+    t_membrane = max(0.25 * body_level, np.percentile(r_in, 70))
+    t_thin = max(0.15 * body_level, np.percentile(r_in, 60))
+    t_blob = max(0.2 * body_level, np.percentile(r_in, 75))
     mag = _gradient_magnitude(gray)
-    m_t = np.percentile(mag[interior], 92)
-    weak = ((resid > t_low) | (mag > m_t)) & interior
+    m_t = np.percentile(mag[interior], 95)
+    m_thin = np.percentile(mag[interior], 85)
+    local_mean = cv2.boxFilter(resid, -1, (7, 7), normalize=True)
+    height, width = gray.shape
+    near_k = max(3, int(min(height, width) * 0.2) | 1)
+    near = cv2.dilate(seed.astype(np.uint8), np.ones((near_k, near_k), np.uint8)) > 0
+    strong = ((resid > t_strong) | (mag > m_t)) & interior
+    # Faint but locally edged pixels trace thin legs/antennae; the residual
+    # floor and the local-mean guard keep smooth blobs (smudges, shadow)
+    # from qualifying.
+    thin = ((resid > t_thin) & (mag > m_thin) & (local_mean < t_blob)) & interior
+    membrane = (resid > t_membrane) & interior & near
+    weak = strong | thin | membrane
     region = seed.copy()
-    for _ in range(15):
+    for _ in range(30):
         grown = cv2.dilate(region.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         new = region | (weak & grown & interior)
-        if (new == region).all() or new.sum() > 3.0 * seed_area:
+        if (new == region).all() or new.sum() > 4.0 * seed_area:
             break
         region = new
     n2, labels2, _, _ = cv2.connectedComponentsWithStats(region.astype(np.uint8))
     anchor = set(np.unique(labels2[seed]).tolist()) - {0}
     keep = np.isin(labels2, list(anchor))
-    keep = cv2.dilate(keep.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
     keep &= interior
     if keep.sum() < 25:
         return crop.copy(), "no_reliable_foreground", None, resid, core_t
@@ -167,7 +201,7 @@ def tight_normalize_v3(crop, mask):
     if len(xs) < 25:
         return normalized, "insufficient_foreground"
     x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
-    side = int(max(x1 - x0, y1 - y0) * 1.35) + 2
+    side = int(max(x1 - x0, y1 - y0) * 1.2) + 2
     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
     left, top = cx - side // 2, cy - side // 2
     height, width = crop.shape[:2]

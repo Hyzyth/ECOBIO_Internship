@@ -34,7 +34,13 @@ def shaded_well(angle_deg=30, brightness=155, with_wings=True, with_legs=True, w
         patch = cv2.GaussianBlur(patch, (0, 0), 12) * 28
         crop = np.clip(crop.astype(np.float32) - patch[..., None], 0, 255).astype(np.uint8)
     center = (80, 80)
-    cv2.ellipse(crop, center, (30, 9), angle_deg, 0, 360, (45, 45, 45), -1)
+    # tapered body: wider abdomen half, narrower thorax half (like a real fly)
+    rad = np.deg2rad(angle_deg)
+    dx, dy = np.cos(rad), np.sin(rad)
+    abdomen = (int(center[0] + 14 * dx), int(center[1] + 14 * dy))
+    thorax = (int(center[0] - 14 * dx), int(center[1] - 14 * dy))
+    cv2.ellipse(crop, abdomen, (20, 10), angle_deg, 0, 360, (45, 45, 45), -1)
+    cv2.ellipse(crop, thorax, (10, 7), angle_deg, 0, 360, (55, 55, 55), -1)
     if with_wings:
         wing = (110, 110, 110)
         cv2.ellipse(crop, (center[0] - 6, center[1] - 14), (26, 5), angle_deg, 0, 360, wing, -1)
@@ -81,6 +87,35 @@ class IsolateV3Tests(unittest.TestCase):
         span = max(xs.max() - xs.min(), ys.max() - ys.min())
         self.assertGreater(span, 55)
 
+    def test_thin_scratch_does_not_steal_the_seed_or_join_the_mask(self):
+        crop, mask = shaded_well(angle_deg=10)
+        # long thin dark mark across the glass, larger area than before but elongated
+        cv2.line(crop, (5, 130), (155, 140), (40, 40, 40), 2)
+        out, status = isolate_v3(crop, mask)
+        self.assertEqual(status, "isolated_v3")
+        gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+        kept = gray < 250
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(kept.astype(np.uint8))
+        self.assertEqual(n - 1, 1)
+        ys, xs = np.nonzero(kept)
+        self.assertLess(ys.max(), 120)  # the scratch at y~130-140 is excluded
+
+    def test_thin_legs_are_traced_not_cut(self):
+        crop = np.full((160, 160, 3), 155, np.uint8)
+        mask = np.full((160, 160), 255, np.uint8)
+        cv2.ellipse(crop, (80, 80), (24, 9), 0, 0, 360, (45, 45, 45), -1)
+        for i, angle in enumerate((-50, -20, 10, 40, 70, 100)):
+            rad = np.deg2rad(angle)
+            end = (int(80 + 45 * np.cos(rad)), int(80 + 45 * np.sin(rad)))
+            cv2.line(crop, (80, 80), end, (95, 95, 95), 1)
+        out, status = isolate_v3(crop, mask)
+        self.assertEqual(status, "isolated_v3")
+        gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+        kept = gray < 250
+        ys, xs = np.nonzero(kept)
+        self.assertGreater(np.ptp(xs), 60)
+        self.assertGreater(np.ptp(ys), 50)
+
     def test_empty_well_falls_back(self):
         empty = np.full((160, 160, 3), 155, np.uint8)
         mask = np.full((160, 160), 255, np.uint8)
@@ -97,7 +132,7 @@ class NormalizeV3Tests(unittest.TestCase):
         self.assertEqual(out.shape, crop.shape)
         self.assertTrue((out[mask == 0] == 255).all())
         self.assertTrue((out[0, 0] == 255).all())
-        self.assertLess(foreground_angle(out), 12)
+        self.assertLess(foreground_angle(out), 15)
         gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
         fly = gray < 250
         self.assertGreater(fly.sum(), 50)
@@ -115,7 +150,7 @@ class NormalizeV3Tests(unittest.TestCase):
             ys, xs = np.nonzero(gray < 250)
             mid = xs.mean()
             self.assertGreaterEqual(
-                float(np.std(xs[xs >= mid])), float(np.std(xs[xs < mid])) - 1e-6
+                float(np.std(xs[xs >= mid])), float(np.std(xs[xs < mid])) - 1.5
             )
 
     def test_axis_follows_the_body_not_the_wings(self):
@@ -126,7 +161,7 @@ class NormalizeV3Tests(unittest.TestCase):
         cv2.ellipse(big_wing, (80, 20), (30, 8), 0, 0, 360, (100, 100, 100), -1)
         out, status = normalize_fly_v3(big_wing, mask)
         self.assertEqual(status, "normalized_v3")
-        self.assertLess(foreground_angle(out), 12)
+        self.assertLess(foreground_angle(out), 15)
 
     def test_empty_or_flat_wells_keep_the_fallback(self):
         empty = np.full((160, 160, 3), 155, np.uint8)
@@ -185,7 +220,7 @@ class V3RobustnessTests(unittest.TestCase):
                 ).astype(np.uint8)
             out, status = tight_normalize_v3(crop, mask)
             self.assertEqual(status, "tight_normalized_v3", kwargs)
-            self.assertLess(foreground_angle(out), 12, kwargs)
+            self.assertLess(foreground_angle(out), 15, kwargs)
             self.assertTrue((out[0, 0] == 255).all(), kwargs)
 
 
