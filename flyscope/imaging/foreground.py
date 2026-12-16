@@ -150,10 +150,9 @@ def _isolate_v3(crop, mask, steps=None):
     # floor and the local-mean guard keep smooth blobs (smudges, shadow)
     # from qualifying.
     thin = ((resid > t_thin) & (edge > m_thin) & (local_mean < t_blob)) & interior
-    # Faint membrane (wing interior has no edge of its own): near the body,
-    # and either edged or locally thin (low local-mean residual, i.e. not a
-    # broad shadow blob).
-    membrane = (resid > t_thin) & interior & near & ((edge > m_thin) | (local_mean < t_blob))
+    # Faint membrane (translucent wings) near the body, but only where locally
+    # edged, so broad shadow/smudge areas do not flood in.
+    membrane = (resid > t_membrane) & (edge > m_thin) & interior & near
     weak = strong | thin | membrane
     if steps is not None:
         steps["05 body core seed"] = _to_bgr(seed.astype(np.uint8) * 255)
@@ -170,8 +169,9 @@ def _isolate_v3(crop, mask, steps=None):
     keep = np.isin(labels2, list(anchor)) & interior
     # Edge-localized trim: the silhouette must end on a strong edge or stay
     # dark; the moderate-residual band just outside the fly edge is dropped.
-    edge_band = cv2.dilate(((edge > m_strong) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    keep = keep & ((resid > t_strong) | edge_band | thin)
+    m_trim = max(np.percentile(e_in, 85), 0.2 * np.percentile(e_in, 99))
+    edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    keep = keep & ((resid > 0.35 * body_level) | edge_band | thin)
     keep = cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
     keep &= interior
     # Re-anchor after the trim: it can sever thin connections, so keep only
