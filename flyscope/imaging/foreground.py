@@ -192,6 +192,11 @@ def _isolate_v3(crop, mask, steps=None):
     m_trim = max(np.percentile(e_in, 85), 0.2 * np.percentile(e_in, 99))
     edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     keep = keep & ((resid > 0.35 * body_level) | edge_band | thin)
+    # Conditional fringe trim: drop only outer-boundary pixels that are barely
+    # darker than the well (the gray halo). Dark boundary pixels (body edge,
+    # legs) survive, so this never eats appendages.
+    boundary = keep & ~cv2.erode(keep.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    keep = keep & ~(boundary & (resid < 0.25 * body_level))
     walls = cv2.dilate((edge > m_trim).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2)
     contours, _ = cv2.findContours(walls, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     sy, sx = np.nonzero(seed)
