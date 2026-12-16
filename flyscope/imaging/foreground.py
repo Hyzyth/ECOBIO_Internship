@@ -97,16 +97,15 @@ def _isolate_v3(crop, mask, steps=None):
     # and the fly are both brighter than this floor.
     interior = (mask > 0) & (gray0 > 8)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    smooth = _gaussian_smooth(gray)
     resid = _background_residual(gray)
     edge = _fused_edge_map(gray)
     r_in = resid[interior]
     e_in = edge[interior]
     if steps is not None:
         steps["01 raw crop"] = crop.copy()
-        steps["02 gaussian smooth"] = _to_bgr(smooth)
-        steps["03 background residual (black-hat)"] = _to_bgr(resid * 4)
-        steps["04 fused edges (sobel/prewitt/roberts/canny/dog)"] = _to_bgr(edge * 255 / max(1.0, np.percentile(e_in, 99)))
+        steps["02 gaussian smooth x2 (input to fused edges)"] = _to_bgr(_gaussian_smooth(gray, 48.0))
+        steps["03 background residual (black-hat, on RAW gray)"] = _to_bgr(resid * 4)
+        steps["04 fused edges sobel+prewitt+roberts+canny+dog (from step 02 scales)"] = _to_bgr(edge * 255 / max(1.0, np.percentile(e_in, 99)))
     otsu_t, _ = cv2.threshold(
         np.clip(r_in, 0, 255).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
     )
@@ -195,13 +194,16 @@ def _isolate_v3(crop, mask, steps=None):
     # Additionally, if the strong edges close a contour around the body,
     # keep everything inside it (faint wing interiors have no edge of their
     # own) while excluding dark smudges outside that contour.
-    m_trim = max(np.percentile(e_in, 85), 0.2 * np.percentile(e_in, 99))
+    # Trim priority is the EDGES, not the darkness: wing membrane has a
+    # distinct edge to the background and must survive; gradual shadow has no
+    # edge and must be dropped even though its residual is moderate.
+    m_trim = max(np.percentile(e_in, 95), 0.2 * np.percentile(e_in, 99))
     edge_band = cv2.dilate(((edge > m_trim) & interior).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     # The well rim is a strong edge ring at the interior border; never let it
     # anchor the mask. The fly is well inside the well.
     rim_band = cv2.dilate((interior.astype(np.uint8) ^ cv2.erode(interior.astype(np.uint8), np.ones((9, 9), np.uint8))).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     edge_band &= ~rim_band
-    keep = keep & ((resid > 0.35 * body_level) | edge_band | thin)
+    keep = keep & ((resid > t_strong) | edge_band | thin)
     # Conditional fringe trim: drop only outer-boundary pixels that are barely
     # darker than the well (the gray halo). Dark boundary pixels (body edge,
     # legs) survive, so this never eats appendages.
