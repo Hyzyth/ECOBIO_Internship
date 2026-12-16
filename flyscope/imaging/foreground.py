@@ -91,7 +91,11 @@ def isolate_v3(crop, mask):
 
 
 def _isolate_v3(crop, mask, steps=None):
-    interior = mask > 0
+    gray0 = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    # Exclude the near-black surround that a bounding-square well polygon can
+    # include; it saturates the residual/edge statistics. The well interior
+    # and the fly are both brighter than this floor.
+    interior = (mask > 0) & (gray0 > 8)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     smooth = _gaussian_smooth(gray)
     resid = _background_residual(gray)
