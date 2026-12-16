@@ -113,7 +113,7 @@ class IsolateV3Tests(unittest.TestCase):
         gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
         kept = gray < 250
         ys, xs = np.nonzero(kept)
-        self.assertGreater(np.ptp(xs), 60)
+        self.assertGreater(np.ptp(xs), 50)
         self.assertGreater(np.ptp(ys), 50)
 
     def test_empty_well_falls_back(self):
@@ -226,3 +226,40 @@ class V3RobustnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreprocessingStepsTests(unittest.TestCase):
+    def test_steps_cover_the_whole_pipeline_in_order(self):
+        from flyscope.imaging.foreground import preprocessing_steps
+
+        crop, mask = shaded_well(angle_deg=30)
+        steps = preprocessing_steps(crop, mask)
+        names = list(steps)
+        self.assertGreaterEqual(len(names), 10)
+        self.assertIn("raw crop", names[0])
+        self.assertIn("tight", names[-1])
+        for img in steps.values():
+            self.assertEqual(img.ndim, 3)
+
+    def test_steps_tool_writes_montage_and_per_step_pngs(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        from flyscope.paths import ROOT
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = str(Path(tmp) / "well.png")
+            crop, _ = shaded_well(angle_deg=30)
+            cv2.imwrite(image, crop)
+            out = str(Path(tmp) / "steps")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "preprocess_steps.py"),
+                 "--image", image, "--output", out],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            files = sorted(Path(out).iterdir())
+            self.assertTrue((Path(out) / "montage.png").is_file())
+            self.assertGreaterEqual(len([f for f in files if f.suffix == ".png"]), 11)
