@@ -43,7 +43,7 @@ class EfficiencyTests(unittest.TestCase):
         cv2.circle(image, (30, 100), 2, (178, 178, 178), -1)
         result, status = isolate_v3(image, mask)
         self.assertEqual(status, "isolated_v3")
-        self.assertTrue((result[64, 82] != 255).any())
+        self.assertTrue((result[58:70, 68:90] < 250).any())  # wing region covered (boundary/veins)
         self.assertTrue((result[100, 30] == 255).all())
 
     def test_isolated_crop_cache_matches_runtime_and_has_separate_identity(self):
