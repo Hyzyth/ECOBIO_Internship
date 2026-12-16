@@ -32,8 +32,16 @@ def main():
         wells = json.loads(args.wells)
         points = np.asarray(wells[0]["points"], np.float64) * [image.shape[1], image.shape[0]]
     else:
-        h, w = image.shape[:2]
-        points = np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float64)
+        # Auto-detect the well: the bright disk on a dark surround. Use its
+        # contour so the mask matches what the app passes (well polygon),
+        # not the whole frame.
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(bw)
+        disk = max(range(1, n), key=lambda i: stats[i, 4]) if n > 1 else 0
+        comp = (labels == disk).astype(np.uint8)
+        contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        points = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float64)
     left, top = np.maximum(0, np.floor(points.min(axis=0))).astype(int)
     right, bottom = np.minimum(image.shape[1::-1], np.ceil(points.max(axis=0))).astype(int)
     crop = image[top:bottom, left:right].copy()
