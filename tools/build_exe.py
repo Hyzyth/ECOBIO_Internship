@@ -11,6 +11,7 @@ with --onefile). See docs/PACKAGING.md.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,12 @@ def main(argv=None):
     p.add_argument("--dist", default=str(ROOT / "dist"), help="Output directory (default: dist/).")
     p.add_argument("--work", default=str(ROOT / "build"), help="PyInstaller work directory (default: build/).")
     args = p.parse_args(argv)
+
+    if importlib.util.find_spec("PyInstaller") is None:
+        p.error(
+            "PyInstaller is not installed in this environment. "
+            "Run: python -m pip install -r requirements-packaging.txt"
+        )
 
     checkpoints = suite_checkpoints(args.models_dir)
     if not checkpoints:
