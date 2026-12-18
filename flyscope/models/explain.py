@@ -8,8 +8,10 @@
   appearance-stream CAM).
 - sleap-rf: predicted pose overlaid on the crop + permutation importance of the
   keypoint-distance features (which anatomical distances drive the state forest).
-- dinov2-rf: per-patch permutation importance rendered as a heatmap over the
-  DINOv2 patch grid (which image regions drive the state forest).
+- dinov2-rf: per-patch leave-one-out saliency rendered as a heatmap over the
+  DINOv2 patch grid, both unmasked and masked to the fly, plus
+  saliency_mass_on_fly in the JSON summary (which image regions drive the
+  state forest).
 
 Deterministic given the checkpoint and inputs. Writes a PNG report and a JSON
 summary next to it.
@@ -109,6 +111,38 @@ def resize_cam(cam, size):
         return up
     sigma = max(1.0, size / max(cam.shape) / 4.0)
     return cv2.GaussianBlur(up, (0, 0), sigma) / peak
+
+
+def patch_fly_mask(rgb, side):
+    """Patch-grid version of fly_mask: a patch is on the fly if any foreground
+    pixel falls inside it (area downsample, so thin legs/wings still count)."""
+    return (
+        cv2.resize(fly_mask(rgb), (side, side), interpolation=cv2.INTER_AREA) > 1e-3
+    ).astype(np.float32)
+
+
+def saliency_mass_on_fly(grid, rgb):
+    """Fraction of positive patch-saliency mass on fly patches."""
+    pos = np.clip(grid, 0, None)
+    pm = patch_fly_mask(rgb, grid.shape[0])
+    return float((pos * pm).sum() / (pos.sum() + 1e-9))
+
+
+def patch_saliency_overlay(rgb, grid, mask_to_fly=True):
+    """Alpha follows patch saliency, so background patches keep the original
+    image instead of a heat tint."""
+    g = np.clip(grid / (grid.max() + 1e-9), 0, 1)
+    if mask_to_fly:
+        pm = cv2.GaussianBlur(patch_fly_mask(rgb, grid.shape[0]), (0, 0), 1)
+        g = g * pm
+        g = g / (g.max() + 1e-9)
+    size = rgb.shape[0]
+    heat = cv2.applyColorMap((g * 255).astype(np.uint8), cv2.COLORMAP_JET)
+    heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    heat = cv2.resize(heat, (size, size), interpolation=cv2.INTER_NEAREST)
+    alpha = (0.65 * cv2.resize(g, (size, size), interpolation=cv2.INTER_NEAREST))[..., None]
+    over = alpha * heat + (1 - alpha) * rgb.astype(np.float32) / 255
+    return (np.clip(over, 0, 1) * 255).astype(np.uint8)
 
 
 def permutation_importance(forest, features, labels, top_k):
@@ -459,13 +493,9 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             grid = patch_saliency(model.forest["state"], cls1[0], patches1[0], target)
             summary["cam_target_class"] = CLASSES[target]
             summary["patch_grid"] = grid.tolist()
-            heat = cv2.applyColorMap(
-                ((grid / (grid.max() + 1e-9)) * 255).astype(np.uint8), cv2.COLORMAP_JET
-            )
-            heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB)
-            heat = cv2.resize(heat, (size, size), interpolation=cv2.INTER_NEAREST)
-            over = 0.55 * heat.astype(np.float32) / 255 + 0.45 * images[0].astype(np.float32) / 255
-            panels.append((f"patch saliency ({CLASSES[target]})", (np.clip(over, 0, 1) * 255).astype(np.uint8), "image"))
+            summary["saliency_mass_on_fly"] = saliency_mass_on_fly(grid, images[0])
+            panels.append((f"patch saliency ({CLASSES[target]}) (unmasked)", patch_saliency_overlay(images[0], grid, mask_to_fly=False), "image"))
+            panels.append((f"patch saliency ({CLASSES[target]}) (masked to fly)", patch_saliency_overlay(images[0], grid, mask_to_fly=True), "image"))
             panels.append(("class probabilities", prob_lines(state), "text"))
             if data is not None:
                 ids = sorted(data.annotations)[:max_samples]
