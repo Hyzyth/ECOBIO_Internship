@@ -2,8 +2,10 @@
 
 - CNN models (resnet18/resnet50, temporal-cnn, deepethogram): Grad-CAM-style
   class activation map from the last convolutional layer, overlaid on the model
-  input (temporal models: CAM averaged over the window, shown on the last
-  frame; deepethogram: appearance-stream CAM).
+  input both unmasked and masked to the fly, plus cam_mass_on_fly (the fraction
+  of CAM mass on the foreground) in the JSON summary (temporal models: CAM
+  averaged over the window, shown on the last frame; deepethogram:
+  appearance-stream CAM).
 - sleap-rf: predicted pose overlaid on the crop + permutation importance of the
   keypoint-distance features (which anatomical distances drive the state forest).
 - dinov2-rf: per-patch permutation importance rendered as a heatmap over the
@@ -58,11 +60,38 @@ def grad_cam(network, inputs, target, device):
     return cam.detach().cpu().numpy(), out.detach()
 
 
-def overlay_cam(rgb, cam):
+def fly_mask(rgb, grow=5):
+    """Foreground of an RGB model input (white background), same criterion as
+    tight_normalize_v3 (gray < 250), lightly closed/grown to keep wings and legs."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    m = (gray < 250).astype(np.uint8)
+    disk = lambda n: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, disk(5))
+    return cv2.dilate(m, disk(grow)).astype(np.float32)
+
+
+def overlay_cam(rgb, cam, mask_to_fly=True):
+    """cam is already resized to rgb's size. Alpha follows CAM strength, so
+    low-importance pixels keep the original image instead of a blue tint."""
+    if mask_to_fly:
+        cam = cam * cv2.GaussianBlur(fly_mask(rgb), (0, 0), 2)
+        cam = cam / (cam.max() + 1e-9)
     heat = cv2.applyColorMap((cam * 255).astype(np.uint8), cv2.COLORMAP_JET)
     heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
-    over = 0.55 * heat + 0.45 * rgb.astype(np.float32) / 255
+    alpha = (0.65 * cam)[..., None]
+    over = alpha * heat + (1 - alpha) * rgb.astype(np.float32) / 255
     return (np.clip(over, 0, 1) * 255).astype(np.uint8)
+
+
+def cam_overlay_panels(rgb, cam, size, label):
+    """Unmasked and fly-masked CAM overlays plus the honest attention metric."""
+    full = resize_cam(cam, size)
+    mass_on_fly = float((full * fly_mask(rgb)).sum() / (full.sum() + 1e-9))
+    panels = [
+        (f"{label} (unmasked)", overlay_cam(rgb, full, mask_to_fly=False), "image"),
+        (f"{label} (masked to fly)", overlay_cam(rgb, full, mask_to_fly=True), "image"),
+    ]
+    return panels, {"cam_mass_on_fly": mass_on_fly}
 
 
 def resize_cam(cam, size):
@@ -321,7 +350,9 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("raw well crop", raw_crop, "image"), ("model input", images[0], "image")]
             if cam is not None:
-                panels.append((f"grad-cam ({CLASSES[target]})", overlay_cam(images[0], resize_cam(cam, size)), "image"))
+                cam_panels, cam_stats = cam_overlay_panels(images[0], cam, size, f"grad-cam ({CLASSES[target]})")
+                panels.extend(cam_panels)
+                summary.update(cam_stats)
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "temporal-cnn":
@@ -336,7 +367,9 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("last frame of window", images[-1], "image")]
             if cam is not None:
-                panels.append(("grad-cam over window", overlay_cam(images[-1], resize_cam(cam, size)), "image"))
+                cam_panels, cam_stats = cam_overlay_panels(images[-1], cam, size, "grad-cam over window")
+                panels.extend(cam_panels)
+                summary.update(cam_stats)
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "deepethogram":
@@ -357,7 +390,9 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
             summary["probabilities"] = dict(zip(CLASSES, map(float, probs)))
             panels = [("raw last frame", raw_crop, "image"), ("last frame of window", images[-1], "image")]
             if cam is not None:
-                panels.append(("appearance grad-cam", overlay_cam(images[-1], resize_cam(cam, size)), "image"))
+                cam_panels, cam_stats = cam_overlay_panels(images[-1], cam, size, "appearance grad-cam")
+                panels.extend(cam_panels)
+                summary.update(cam_stats)
                 summary["grad_cam_max"] = float(cam.max())
             panels.append(("class probabilities", prob_lines(probs), "text"))
         elif kind == "sleap-rf":
