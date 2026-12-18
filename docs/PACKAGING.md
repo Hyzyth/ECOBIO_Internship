@@ -13,15 +13,17 @@ not the ~90 MB backbone weights).
 python -m venv .venv
 .\.venv\Scripts\activate
 python -m pip install -r requirements.txt -r requirements-packaging.txt
-python tools/build_exe.py --models-dir "C:\Data\run-4"
+python tools/build_exe.py --models-dir "C:\Users\Shini\Projects\ETUDES\FAC\M1_2_IAA_2025_2027\M2IA_2026_2027\ECOBIO_Internship\DATA\comparison-full-run4" --onefile
 ```
 
 - `--models-dir` is the run output directory that contains the six checkpoint folders
   (each with a `model.json` of kind `flyscope-suite-model`). The build prints every
   checkpoint it bundles, with its architecture.
-- Add `--onefile` for a single `dist\FlyScope.exe`; the default is a
-  `dist\FlyScope\` folder with `FlyScope.exe` inside (recommended with PyTorch:
-  faster start, easier to debug).
+- `--onefile` produces a single `dist\FlyScope.exe` — the models are bundled as data
+  files either way, so nothing model-related breaks. Trade-off: with PyTorch inside,
+  the single file is several GB and unpacks to the temp folder on every launch, so
+  startup is slower than the default `dist\FlyScope\` folder. Drop the flag if you
+  prefer a folder with `FlyScope.exe` inside.
 - `--torch-home` defaults to `TORCH_HOME` or `%USERPROFILE%\.cache\torch`; it must be
   the cache used during training so the DINOv2 backbone (`hub/facebookresearch_dinov2_main`
   + `hub/checkpoints/*.pth`) can be bundled for offline use.
