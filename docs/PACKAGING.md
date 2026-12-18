@@ -1,0 +1,45 @@
+# Packaging FlyScope as a Windows `.exe`
+
+`tools/build_exe.py` bundles the web app **plus your trained suite checkpoints** into a
+standalone Windows executable. The original CNN weights in `models/legacy/` are **not**
+included — only the suite models you point it at (e.g. the six checkpoints of the last
+run). The DINOv2 backbone is bundled from the torch hub cache, so the `.exe` also works
+fully offline for `dinov2-rf` (its checkpoint only stores the `dinov2.json` descriptor,
+not the ~90 MB backbone weights).
+
+## Build (on the Windows PC that has the trained models)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\activate
+python -m pip install -r requirements.txt -r requirements-packaging.txt
+python tools/build_exe.py --models-dir "C:\Data\run-4"
+```
+
+- `--models-dir` is the run output directory that contains the six checkpoint folders
+  (each with a `model.json` of kind `flyscope-suite-model`). The build prints every
+  checkpoint it bundles, with its architecture.
+- Add `--onefile` for a single `dist\FlyScope.exe`; the default is a
+  `dist\FlyScope\` folder with `FlyScope.exe` inside (recommended with PyTorch:
+  faster start, easier to debug).
+- `--torch-home` defaults to `TORCH_HOME` or `%USERPROFILE%\.cache\torch`; it must be
+  the cache used during training so the DINOv2 backbone (`hub/facebookresearch_dinov2_main`
+  + `hub/checkpoints/*.pth`) can be bundled for offline use.
+
+## Run
+
+Double-click `FlyScope.exe` (or run it from a terminal), then open
+<http://127.0.0.1:5000>. The bundled models appear in the model picker automatically;
+no `FLYSCOPE_SUITE_MODELS_DIR` needs to be set. Inference defaults to CPU — set
+`FLYSCOPE_INFERENCE_DEVICE=cuda` before starting the exe to use a GPU.
+
+## How it works
+
+- `packaging/launcher.py` is the exe entry point. It points
+  `FLYSCOPE_SUITE_MODELS_DIR` at the bundled `models/` folder and `TORCH_HOME` at the
+  bundled `torch_home/`, then starts the Flask app. When the exe is started with
+  `--flyscope-worker`, it runs the model inference worker instead;
+  `flyscope/models/adapter.py` spawns it that way when frozen (`sys.frozen`).
+- `packaging/flyscope.spec` is the PyInstaller spec; `tools/build_exe.py` validates the
+  models directory and invokes PyInstaller with it. Build output goes to `dist/` and
+  `build/`, both already git-ignored.

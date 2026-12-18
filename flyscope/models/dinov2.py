@@ -60,6 +60,12 @@ def build_backbone(name=DEFAULT_BACKBONE, device="cpu", weights_path=None):
     import torch
 
     repo = os.environ.get("FLYSCOPE_DINOV2_DIR")
+    if weights_path and not Path(weights_path).is_file():
+        # A checkpoint recorded on another machine can point at a weights file
+        # that does not exist here; fall back to the hub cache instead.
+        weights_path = None
+    if weights_path is None:
+        weights_path = os.environ.get("FLYSCOPE_DINOV2_WEIGHTS")
     if weights_path:
         weights_path = Path(weights_path).resolve()
         if not weights_path.is_file():
