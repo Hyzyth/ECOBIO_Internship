@@ -4,7 +4,7 @@ Document de transmission pour l’équipe ECOBIO : dispositif de prise de vue, m
 
 ## Ce qui est utilisable aujourd’hui
 
-FlyScope est une **application locale Python avec une interface dans le navigateur**. Ce n’est pas actuellement un exécutable `.exe`. Les images, annotations et modèles restent sur le PC ; aucun serveur distant ni abonnement n’est nécessaire. Un petit serveur local relie le navigateur au programme, à l’adresse `http://127.0.0.1:5000`.
+FlyScope est une **application locale Python avec une interface dans le navigateur**, que l’on peut aussi empaqueter en exécutable `.exe` autonome avec ses modèles entraînés (voir [PACKAGING.md](PACKAGING.md)). Les images, annotations et modèles restent sur le PC ; aucun serveur distant ni abonnement n’est nécessaire. Un petit serveur local relie le navigateur au programme, à l’adresse `http://127.0.0.1:5000`.
 
 L’application permet de choisir une séquence, définir son début utile et son origine temporelle, détecter/corriger les puits, confirmer les puits vides ou occupés, annoter Coma/Awake et reprendre un travail sauvegardé. Elle affiche les prédictions et permet de les corriger. Le réveil est considéré comme irréversible dans une séquence : une décision Awake confirmée se prolonge jusqu’à la fin. Les cas ambigus restent à vérifier. Le comptage d’œufs possède une page distincte ; son futur modèle reste à définir avec le format expérimental.
 

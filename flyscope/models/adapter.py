@@ -89,14 +89,26 @@ class SuiteAdapter:
                             finally:
                                 adapter.lock.release()
                     self.stderr = tempfile.TemporaryFile(mode="w+t")
-                    command = [
-                        self.python,
-                        str(ROOT / "tools/suite_worker.py"),
-                        "--model",
-                        str(self.path),
-                        "--device",
-                        os.environ.get("FLYSCOPE_INFERENCE_DEVICE", "auto"),
-                    ]
+                    if getattr(sys, "frozen", False):
+                        # Packaged executable: the launcher runs the worker loop
+                        # when started with --flyscope-worker.
+                        command = [
+                            self.python,
+                            "--flyscope-worker",
+                            "--model",
+                            str(self.path),
+                            "--device",
+                            os.environ.get("FLYSCOPE_INFERENCE_DEVICE", "auto"),
+                        ]
+                    else:
+                        command = [
+                            self.python,
+                            str(ROOT / "tools/suite_worker.py"),
+                            "--model",
+                            str(self.path),
+                            "--device",
+                            os.environ.get("FLYSCOPE_INFERENCE_DEVICE", "auto"),
+                        ]
                     self.process = subprocess.Popen(
                         command,
                         stdin=subprocess.PIPE,

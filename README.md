@@ -41,3 +41,4 @@ new experiments, exported datasets, caches, trained weights and results outside 
 - [Second experiment review](docs/SECOND_TRAINING_REVIEW.md): CCRT timing correction, anatomy transfer and loss interpretation.
 - [Resumed efficiency work](docs/INFERENCE_IMPROVEMENTS.md): inference stopping, fly isolation, target thinning, articulated poses, model inspection and controlled temporal comparisons.
 - [Historical run comparison](docs/TWO_RUN_COMPARISON.md): verified first/second-run results against the clarified individual timing target.
+- [Packaging a Windows `.exe`](docs/PACKAGING.md): bundle the app with trained suite models into a standalone executable.
