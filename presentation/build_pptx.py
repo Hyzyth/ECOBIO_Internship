@@ -16,8 +16,8 @@ GC1_IN = os.path.join(A, "gc1_input.png")
 GC1_HM = os.path.join(A, "gc1_heatmap.png")
 GC2_IN = os.path.join(A, "gc2_input.png")
 GC2_HM = os.path.join(A, "gc2_heatmap.png")
-LOSS_TRAIN = os.path.join(A, "run4_loss_train.png")
-LOSS_VAL = os.path.join(A, "run4_loss_validation.png")
+LOSS_TRAIN = os.path.join(A, "run4_loss_train_top3.png")
+LOSS_VAL = os.path.join(A, "run4_loss_validation_top3.png")
 
 DARK = RGBColor(0x1F, 0x3A, 0x5F)
 GREY = RGBColor(0x44, 0x44, 0x44)
@@ -228,16 +228,16 @@ bullets(s, [
 
 # --- Slide 9 : courbes ---
 s = slide()
-title_bar(s, "Les courbes d'entraînement (run 4)")
-pic(s, LOSS_TRAIN, 1.2, 1.35, height=5.4)
-pic(s, LOSS_VAL, 3.1, 1.35, height=5.4)
-caption(s, "entraînement", 1.2, 6.85, 1.8, size=12, bold=True)
-caption(s, "validation", 3.1, 6.85, 1.8, size=12, bold=True)
+title_bar(s, "Les courbes d'entraînement (run 4, 3 premiers modèles)")
+pic(s, LOSS_TRAIN, 0.7, 1.35, height=5.5)
+pic(s, LOSS_VAL, 4.1, 1.35, height=5.5)
+caption(s, "entraînement", 0.7, 6.95, 3.0, size=13, bold=True)
+caption(s, "validation", 4.1, 6.95, 3.0, size=13, bold=True)
 bullets(s, [
     "Perte d'entraînement (à gauche) : toutes les courbes convergent bien.",
     "Perte de validation (à droite) : elle remonte après l'époque 3 sur ResNet, signe de surapprentissage.",
     "On garde donc la meilleure époque mesurée sur la validation (arrêt précoce), pas la dernière.",
-], left=5.4, top=1.8, width=7.4, size=18, space_after=22)
+], left=7.6, top=1.8, width=5.3, size=17, space_after=22)
 
 # --- Slide 10 : Grad-CAM ---
 s = slide()
@@ -303,6 +303,17 @@ r.font.size = Pt(48); r.font.bold = True; r.font.color.rgb = DARK
 pic(s, LOGO_ISTIC, 1.0, 4.4, width=3.0)
 pic(s, LOGO_UR, 5.0, 4.4, width=3.2)
 pic(s, LOGO_ECO, 9.0, 4.4, width=2.8)
+
+total = len(prs.slides._sldIdLst)
+for idx, sl in enumerate(prs.slides, 1):
+    if idx == 1:
+        continue
+    box = sl.shapes.add_textbox(Inches(12.35), Inches(7.05), Inches(0.85), Inches(0.35))
+    p = box.text_frame.paragraphs[0]
+    r = p.add_run()
+    r.text = f"{idx} / {total}"
+    r.font.size = Pt(11)
+    r.font.color.rgb = GREY
 
 prs.save(os.path.join(BASE, "presentation_CCRT_FlyScope.pptx"))
 print("OK", len(prs.slides._sldIdLst), "slides ->", os.path.join(BASE, "presentation_CCRT_FlyScope.pptx"))
