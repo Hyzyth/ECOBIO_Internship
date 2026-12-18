@@ -199,7 +199,7 @@ if __name__ == "__main__":
 
 
 class ExplainAutoTests(unittest.TestCase):
-    def test_auto_picks_wells_and_emits_reports(self):
+    def test_auto_picks_one_shared_well_and_emits_reports(self):
         from flyscope.models.explain import explain_auto
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,25 +219,45 @@ class ExplainAutoTests(unittest.TestCase):
             checkpoint = out / "resnet18" / "all-annotated-wells" / "fold-0"
             prefix = str(root / "auto-viz")
             reports = explain_auto(checkpoint, str(test_ds), prefix)
-            self.assertEqual(len(reports), 4)
+            name = checkpoint.name
+            self.assertTrue(reports)
+            # every report is on the SAME well, tagged with the model name
+            self.assertEqual(len({r["well_uid"] for r in reports}), 1)
+            self.assertEqual({r["model"] for r in reports}, {name})
             by_role = {r["role"].split()[0]: r for r in reports}
-            self.assertEqual(set(by_role), {"gt-coma", "gt-awake", "pred-coma", "pred-awake"})
-            # transition semantics: GT ccrt-1 is the last coma frame before the
-            # first GT awake frame (ccrt)
+            # gt panels always exist; transition semantics: GT ccrt-1 is the
+            # last coma frame before the first GT awake frame (ccrt)
+            self.assertIn("gt-coma", by_role)
+            self.assertIn("gt-awake", by_role)
             self.assertEqual(by_role["gt-coma"]["ground_truth"], "coma")
             self.assertEqual(by_role["gt-awake"]["ground_truth"], "awake")
             self.assertLess(
                 by_role["gt-coma"]["frame_index"], by_role["gt-awake"]["frame_index"]
             )
-            aids = [r["annotation_id"] for r in reports]
-            self.assertGreaterEqual(len(set(aids)), 2)  # not the same frame 4 times
-            for name, r in by_role.items():
+            # pred panels exist only if the model predicts awake on the well
+            predicts_awake = any(
+                r["prediction_used_for_selection"] == "awake" for r in reports
+            ) or "pred-awake" in by_role
+            if "pred-awake" in by_role:
+                self.assertTrue(predicts_awake)
+                self.assertEqual(
+                    by_role["pred-awake"]["same_frame_as_gt"],
+                    by_role["pred-awake"]["annotation_id"] == by_role["gt-awake"]["annotation_id"],
+                )
+            if "pred-coma" in by_role:
+                self.assertEqual(
+                    by_role["pred-coma"]["same_frame_as_gt"],
+                    by_role["pred-coma"]["annotation_id"] == by_role["gt-coma"]["annotation_id"],
+                )
+            self.assertGreaterEqual(len({r["annotation_id"] for r in reports}), 2)
+            for role_name, r in by_role.items():
                 self.assertIn("prediction", r)
-                png = Path(f"{prefix}-{name}.png")
+                png = Path(f"{prefix}-{name}-{role_name}.png")
                 self.assertTrue(png.is_file())
                 per_report = json.loads(png.with_suffix(".json").read_text())
-                self.assertEqual(per_report["role"].split()[0], name)
+                self.assertEqual(per_report["role"].split()[0], role_name)
                 self.assertEqual(per_report["annotation_id"], r["annotation_id"])
+                self.assertEqual(per_report["well_uid"], r["well_uid"])
             self.assertTrue(Path(f"{prefix}.json").is_file())
 
 

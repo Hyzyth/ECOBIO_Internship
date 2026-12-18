@@ -520,141 +520,176 @@ def explain(model_dir, image=None, well_points=None, dataset=None, annotation=No
         model.close()
 
 
-def predict_dataset(model, dataset, max_annotations):
-    """Run a SuiteModel over an export; returns {annotation_id: predicted class}."""
+def well_frames(data):
+    """{well_uid: [annotated frames sorted by frame_index]}."""
+    by_well = {}
+    for aid, (_, a) in data.annotations.items():
+        by_well.setdefault(a["well_uid"], []).append({
+            "aid": aid,
+            "frame": a["frame_index"],
+            "label": a.get("label"),
+            "image_path": a["image_path"],
+            "points": a["boundary_normalized"],
+        })
+    for frames in by_well.values():
+        frames.sort(key=lambda e: e["frame"])
+    return by_well
+
+
+def find_transition(frames, key):
+    """(last coma before first awake, first awake) according to `key(frame)`.
+
+    Returns (None, None) when `key` never says awake; (None, awake) when there
+    is no coma frame before the first awake one.
+    """
+    first_awake = next((e for e in frames if key(e) == "awake"), None)
+    if first_awake is None:
+        return None, None
+    before = [e for e in frames if e["frame"] < first_awake["frame"] and key(e) == "coma"]
+    return (before[-1] if before else None), first_awake
+
+
+def predict_wells(model, data, frames_by_well):
+    """Predict EVERY annotated frame of the given wells, in temporal order.
+
+    One session per well, fed contiguously, so temporal models get a real
+    history (a fresh session is started if a well's frames are not
+    contiguous). Returns {annotation_id: {"prediction", "probabilities"}}.
+    """
     from flyscope.models.runtime import CLASSES
 
-    data = ExplainData(dataset, model.meta["preprocessing"], model.size)
-    annotations = data.annotations
-    # sample evenly across the timeline, not lexicographically by id
-    ordered_ids = sorted(annotations, key=lambda a: (annotations[a][1]["frame_index"], a))
-    if len(ordered_ids) > max_annotations:
-        step = len(ordered_ids) / max_annotations
-        ids = sorted({ordered_ids[int(i * step)] for i in range(max_annotations)})
-    else:
-        ids = ordered_ids
-    by_image = {}
-    for aid in ids:
-        by_image.setdefault(annotations[aid][1]["image_path"], []).append(aid)
     predictions = {}
-    for image_path, aids in by_image.items():
-        aids.sort(key=lambda a: annotations[a][1]["frame_index"])
-        content = (data.dataset.root / image_path).read_bytes()
-        # predict frame by frame so temporal windows see proper history
-        for aid in aids:
-            a = annotations[aid][1]
+    for well_uid, frames in frames_by_well.items():
+        last_frame = None
+        for e in frames:  # already sorted by frame_index
+            session = (
+                f"auto-{well_uid}"
+                if last_frame is None or e["frame"] == last_frame + 1
+                else f"auto-{well_uid}-f{e['frame']}"
+            )
+            last_frame = e["frame"]
+            content = (data.dataset.root / e["image_path"]).read_bytes()
             record = model.predict(
                 content,
-                [{"id": a["well_uid"], "points": a["boundary_normalized"]}],
-                session=f"auto-{image_path}",
-                frame=a["frame_index"],
+                [{"id": well_uid, "points": e["points"]}],
+                session=session,
+                frame=e["frame"],
             )[0]
             probs = record.get("state_probabilities") or {}
-            predictions[aid] = {
+            predictions[e["aid"]] = {
                 "prediction": record.get("raw_prediction")
                 or CLASSES[int(np.argmax(list(probs.values())))],
                 "probabilities": probs,
             }
-    return data, predictions
+    return predictions
 
 
-def explain_auto(model_dir, dataset, output_prefix, max_annotations=200, top_k=12):
-    """Emit up to 4 reports per model: gt-coma, gt-awake, pred-coma, pred-awake.
+def explain_auto_suite(model_dirs, dataset, output_prefix, candidates=5, top_k=12, well_uid=None):
+    """Explain several models on ONE shared well.
 
-    Picks the well that best combines ground-truth coma/awake annotations with
-    matching model predictions (falling back to any well with both GT classes,
-    then to any annotation), then writes {prefix}-{role}.png plus {prefix}.json.
-    Each report carries the ground-truth label and the model prediction.
+    Per model: gt-coma (true ccrt-1), gt-awake (true ccrt), and, only if that
+    model predicts awakening on the shared well, pred-coma (predicted ccrt-1)
+    and pred-awake (predicted ccrt). Writes
+    {prefix}-{model}-{role}.png plus {prefix}.json.
+
+    The shared well is chosen WITHOUT rewarding agreement between prediction
+    and ground truth: among wells with a true transition, prefer the one where
+    the most models predict an awakening, then the one with the most frames.
     """
     from flyscope.models.runtime import SuiteModel
 
-    model = SuiteModel(Path(model_dir) / "model.json", device="cpu")
-    model.close()
-    data, predictions = predict_dataset(model, dataset, max_annotations)
+    model_dirs = [Path(d) for d in model_dirs]
+    names = [d.name for d in model_dirs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"Model directories must have distinct names, got {names}.")
 
-    by_well = {}
-    for aid, (ds, a) in data.annotations.items():
-        if aid in predictions:
-            by_well.setdefault(a["well_uid"], []).append(
-                (aid, a.get("label"), predictions[aid]["prediction"], a["frame_index"],
-                 predictions[aid]["probabilities"])
-            )
-    if not by_well:
-        raise ValueError("No annotations with model predictions in the dataset.")
+    data = ExplainData(dataset, None, None)  # only annotations are used here
+    frames_by_well = well_frames(data)
 
-    def transition(entries, key):
-        """(last coma before first awake, first awake) by `key` (label or pred)."""
-        ordered = sorted(entries, key=lambda e: e[3])
-        first_awake = next((e for e in ordered if key(e) == "awake"), None)
-        if first_awake is None:
-            return None, None
-        before = [e for e in ordered if e[3] < first_awake[3] and key(e) == "coma"]
-        return (before[-1] if before else None), first_awake
+    # candidate wells: those with a TRUE transition (labels only, no model needed)
+    gt_ok = {
+        w: fr for w, fr in frames_by_well.items()
+        if all(x is not None for x in find_transition(fr, lambda e: e["label"]))
+    }
+    if well_uid is not None:
+        if well_uid not in gt_ok:
+            raise ValueError(f"Well {well_uid!r} has no ground-truth coma->awake transition.")
+        candidate_wells = [well_uid]
+    else:
+        if not gt_ok:
+            raise ValueError("No well has both a coma and a later awake ground-truth label.")
+        candidate_wells = sorted(gt_ok, key=lambda w: -len(gt_ok[w]))[:candidates]
+    cand_frames = {w: frames_by_well[w] for w in candidate_wells}
 
-    def best_by_prob(entries, cls):
-        return max(entries, key=lambda e: e[4].get(cls, 0.0))
+    # phase 1: every model predicts every annotated frame of every candidate well
+    preds = {}
+    for d, name in zip(model_dirs, names):
+        model = SuiteModel(d / "model.json", device="cpu")
+        try:
+            preds[name] = predict_wells(model, data, cand_frames)
+        finally:
+            model.close()
 
-    def well_score(entries):
-        gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
-        pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
-        correct = sum(1 for e in entries if e[1] in ("coma", "awake") and e[1] == e[2])
+    def pred_key(name):
+        return lambda e: preds[name][e["aid"]]["prediction"]
+
+    def well_score(w):
+        found = [find_transition(cand_frames[w], pred_key(n)) for n in names]
         return (
-            gt_ccrt1 is not None and gt_ccrt is not None,
-            pr_ccrt1 is not None and pr_ccrt is not None,
-            correct,
-            any(e[1] == "awake" for e in entries),
-            any(e[2] == "awake" for e in entries),
-            len({e[3] for e in entries}),
+            sum(awake is not None for _, awake in found),
+            sum(before is not None and awake is not None for before, awake in found),
+            len(cand_frames[w]),
         )
 
-    well_uid, entries = max(by_well.items(), key=lambda kv: well_score(kv[1]))
-    ordered = sorted(entries, key=lambda e: e[3])
-    gt_ccrt1, gt_ccrt = transition(entries, lambda e: e[1])
-    pr_ccrt1, pr_ccrt = transition(entries, lambda e: e[2])
-    # fallbacks when a transition does not exist: last coma frame / first frame
-    if gt_ccrt is None:
-        comas = [e for e in ordered if e[1] == "coma"]
-        gt_ccrt = comas[-1] if comas else ordered[-1]
-    if gt_ccrt1 is None:
-        comas = [e for e in ordered if e[1] == "coma" and e[3] < gt_ccrt[3]]
-        gt_ccrt1 = comas[-1] if comas else ordered[0]
-    if pr_ccrt is None:
-        pr_ccrt = best_by_prob(ordered, "awake")  # most-awake frame as fallback
-    if pr_ccrt1 is None:
-        comas = [e for e in ordered if e[2] == "coma" and e[3] < pr_ccrt[3]]
-        pr_ccrt1 = comas[-1] if comas else best_by_prob(ordered, "coma")
+    chosen = max(candidate_wells, key=well_score)
+    frames = cand_frames[chosen]
+    gt_ccrt1, gt_ccrt = find_transition(frames, lambda e: e["label"])
 
-    roles = [
-        ("gt-coma (ccrt-1)", gt_ccrt1),
-        ("gt-awake (ccrt)", gt_ccrt),
-        ("pred-coma (ccrt-1)", pr_ccrt1),
-        ("pred-awake (ccrt)", pr_ccrt),
-    ]
-    reports = []
-    for role, entry in roles:
-        aid = entry[0]
-        out = f"{output_prefix}-{role.split()[0]}.png"
-        summary = explain(
-            model_dir, dataset=dataset, annotation=aid, output=out, top_k=top_k,
-            note=f"{role} · well {well_uid} · {aid} · GT={entry[1]} → predicted={entry[2]}",
-        )
-        summary["role"] = role
-        summary["well_uid"] = well_uid
-        summary["annotation_id"] = aid
-        summary["ground_truth"] = entry[1]
-        summary["frame_index"] = entry[3]
-        summary["probabilities"] = entry[4]
-        reports.append(summary)
-        Path(out).with_suffix(".json").write_text(json.dumps(summary, indent=2))
-    Path(f"{output_prefix}.json").write_text(json.dumps(reports, indent=2))
-    return reports
+    # phase 2: one set of reports per model, all on the same well
+    all_reports = []
+    for d, name in zip(model_dirs, names):
+        pr_ccrt1, pr_ccrt = find_transition(frames, pred_key(name))
+        roles = [("gt-coma (ccrt-1)", gt_ccrt1), ("gt-awake (ccrt)", gt_ccrt)]
+        if pr_ccrt is not None:  # no predicted awakening -> no pred-* reports
+            if pr_ccrt1 is not None:
+                roles.append(("pred-coma (ccrt-1)", pr_ccrt1))
+            roles.append(("pred-awake (ccrt)", pr_ccrt))
+        for role, e in roles:
+            pred = preds[name][e["aid"]]
+            out = f"{output_prefix}-{name}-{role.split()[0]}.png"
+            summary = explain(
+                d, dataset=dataset, annotation=e["aid"], output=out, top_k=top_k,
+                note=f"{name} · {role} · well {chosen} · {e['aid']} · GT={e['label']} → predicted={pred['prediction']}",
+            )
+            summary.update({
+                "model": name,
+                "role": role,
+                "well_uid": chosen,
+                "annotation_id": e["aid"],
+                "frame_index": e["frame"],
+                "ground_truth": e["label"],
+                "prediction_used_for_selection": pred["prediction"],
+                "same_frame_as_gt": (
+                    role.startswith("pred")
+                    and e["aid"] == (gt_ccrt1 if "coma" in role else gt_ccrt)["aid"]
+                ),
+            })
+            Path(out).with_suffix(".json").write_text(json.dumps(summary, indent=2))
+            all_reports.append(summary)
+    Path(f"{output_prefix}.json").write_text(json.dumps(all_reports, indent=2))
+    return all_reports
+
+
+def explain_auto(model_dir, dataset, output_prefix, max_annotations=None, top_k=12):
+    """Single-model convenience wrapper around explain_auto_suite."""
+    return explain_auto_suite([model_dir], dataset, output_prefix, top_k=top_k)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Visualize what a trained FlyScope model learned: Grad-CAM for CNN models, pose overlay + feature importance for sleap-rf, patch heatmap for dinov2-rf."
     )
-    parser.add_argument("--model", required=True, help="Checkpoint directory containing model.json")
+    parser.add_argument("--model", required=True, nargs="+", help="Checkpoint directory(ies) containing model.json; several allowed with --auto (they share one well)")
     parser.add_argument("--image", help="Full-grid image (single-image models)")
     parser.add_argument(
         "--well",
@@ -672,17 +707,24 @@ def main(argv=None):
     parser.add_argument(
         "--auto",
         action="store_true",
-        help="Pick a well automatically from --dataset and emit up to 4 reports: {output}-gt-coma.png, -gt-awake.png, -pred-coma.png, -pred-awake.png, plus a JSON summary",
+        help="Pick a well automatically from --dataset and emit up to 4 reports per model on one shared well: {output}-{model}-gt-coma.png, -gt-awake.png, -pred-coma.png, -pred-awake.png, plus a JSON summary",
     )
+    parser.add_argument("--candidates", type=int, default=5, help="--auto: number of candidate wells (with a true transition) to evaluate")
+    parser.add_argument("--well-uid", help="--auto: force this well instead of choosing one")
     args = parser.parse_args(argv)
     if args.auto:
         if not args.dataset:
             raise SystemExit("--auto needs --dataset.")
-        reports = explain_auto(args.model, args.dataset, args.output, args.max_samples)
+        reports = explain_auto_suite(
+            args.model, args.dataset, args.output,
+            candidates=args.candidates, top_k=args.top_k, well_uid=args.well_uid,
+        )
         print(json.dumps([{k: v for k, v in r.items() if k not in ("patch_grid",)} for r in reports], indent=2)[:2000])
         return reports
+    if len(args.model) != 1:
+        raise SystemExit("Several --model values are only supported with --auto.")
     summary = explain(
-        args.model,
+        args.model[0],
         image=args.image,
         well_points=json.loads(args.well) if args.well else None,
         dataset=args.dataset,
