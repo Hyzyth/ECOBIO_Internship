@@ -35,6 +35,25 @@ Double-click `FlyScope.exe` (or run it from a terminal), then open
 no `FLYSCOPE_SUITE_MODELS_DIR` needs to be set. Inference defaults to CPU — set
 `FLYSCOPE_INFERENCE_DEVICE=cuda` before starting the exe to use a GPU.
 
+## Giving the `.exe` to someone else
+
+The single-file build is self-contained: app, browser UI, the bundled suite models
+(including the `sleap-rf` pose sub-model) and the DINOv2 backbone weights all ship
+inside `FlyScope.exe`, and it works fully offline. The recipient needs no Python, no
+environment variables and no model files. Handover notes:
+
+- Windows only; as an unsigned executable it triggers SmartScreen — use
+  "More info → Run anyway".
+- Port 5000 must be free; the app opens <http://127.0.0.1:5000>.
+- CPU inference by default; set `FLYSCOPE_INFERENCE_DEVICE=cuda` on a machine with an
+  NVIDIA driver for GPU inference.
+- One-file builds unpack the whole bundle to `%TEMP%` on every launch (the inference
+  worker unpacks it once more), so the target PC needs that much free temp space and
+  startup is slower. If that is a problem, build without `--onefile` and zip the
+  `dist\FlyScope\` folder instead — equally self-contained, faster to start.
+- Only the bundled suite models are included; the legacy CNNs in `models/legacy/` are
+  deliberately left out.
+
 ## How it works
 
 - `packaging/launcher.py` is the exe entry point. It points
